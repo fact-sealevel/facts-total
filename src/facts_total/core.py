@@ -146,19 +146,25 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
     # format la/lon variables (want them to exist along locations dim only, not files)
     if "locations" not in combined_ds.coords:
         combined_ds = combined_ds.set_coords("locations")
-    combined_ds = combined_ds.set_coords(["lat", "lon"])
-    coord_ls = ["lat", "lon"]
-    for coord in coord_ls:
-        combined_ds[coord] = combined_ds[coord].astype("float32")
-        combined_ds[coord].load()
+    has_lat = "lat" in combined_ds
+    has_lon = "lon" in combined_ds
+    if has_lat != has_lon:
+        raise WorkflowTotalerError(
+            "Dataset must contain both 'lat' and 'lon', or neither."
+        )
+    if has_lat:
+        combined_ds = combined_ds.set_coords(["lat", "lon"])
+        for coord in ("lat", "lon"):
+            combined_ds[coord] = combined_ds[coord].astype("float32")
+            combined_ds[coord].load()
 
-    # detach lat lon from file dim
-    lat_keep = combined_ds.lat.isel(file=0)
-    lon_keep = combined_ds.lon.isel(file=0)
-    combined_ds = combined_ds.assign_coords(
-        lat=("locations", lat_keep.values), lon=("locations", lon_keep.values)
-    )
-    combined_ds = combined_ds.reset_coords(["lat", "lon"])
+        # detach lat lon from file dim
+        lat_keep = combined_ds.lat.isel(file=0)
+        lon_keep = combined_ds.lon.isel(file=0)
+        combined_ds = combined_ds.assign_coords(
+            lat=("locations", lat_keep.values), lon=("locations", lon_keep.values)
+        )
+        combined_ds = combined_ds.reset_coords(["lat", "lon"])
 
     # Format filename data to track cubes included in total
     # this is a hacky (temp) replacement for how its handled in facts1 using
