@@ -250,3 +250,52 @@ def test_get_projections_normalizes_dim_order_per_file(tmp_path):
         d for d in result["sea_level_change"].dims if d in CANONICAL_COORD_ORDER
     )
     assert dims == CANONICAL_COORD_ORDER
+
+
+def write_component_dataset_with_samples(path, n_samples, years):
+    """Helper function to write a component-level projections dataset of ones
+    with n_samples samples and the lat/lon variables format_projections needs."""
+
+    ds = xr.Dataset(
+        {
+            "sea_level_change": xr.DataArray(
+                np.ones((n_samples, len(years), 1)),
+                dims=("samples", "years", "locations"),
+            ),
+            "lat": xr.DataArray([0.0], dims="locations"),
+            "lon": xr.DataArray([0.0], dims="locations"),
+        },
+        coords={
+            "samples": np.arange(n_samples),
+            "years": np.array(years),
+            "locations": np.array([-1]),
+        },
+    )
+    ds.to_netcdf(path)
+    return path
+
+
+
+def test_total_of_files_with_different_numbers_of_samples(tmp_path):
+    """Totaling a 5-sample file and a 3-sample file, both filled with ones,
+    should raise WorkflowTotalerError.
+
+    On main it doesn't: the 3-sample file's missing samples 3 and 4 are filled
+    with NaN and skipped in the sum, so the total is [2, 2, 2, 1, 1] along
+    samples. Run with -s to see the result when no error is raised."""
+    years = list(range(2020, 2161, 10))
+    path1 = write_component_dataset_with_samples(tmp_path / "five.nc", 5, years)
+    path2 = write_component_dataset_with_samples(tmp_path / "three.nc", 3, years)
+
+    with pytest.raises(WorkflowTotalerError, match="samples"):
+        combined = get_projections(
+            paths_list=[str(path1), str(path2)],
+            pyear_start=2020,
+            pyear_end=2160,
+            pyear_step=10,
+        )
+        result = total_projections(format_projections(combined), workflow_name="wf")
+
+        totals = result["sea_level_change"].isel(years=0, locations=0).values
+        print(f"\nsamples in total: {result.sizes['samples']}")
+        print(f"total at first year, by sample: {totals}")
