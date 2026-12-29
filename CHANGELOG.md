@@ -18,14 +18,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
   It logs a warning and carries on when:
   - `years` differ between files (only the common years are totaled), including when year steps differ between files;
-  - year steps aren't uniform within a file, or differ from `--pyear-step`;
+  - a file's year step differs from `--pyear-step`;
   - `locations` differ between files (only the common locations are totaled);
   - local files have different `lat` or `lon` (the first file's are used);
   - `sea_level_change` declares `units` other than `mm`;
   - a file doesn't record `scenario` or `baseyear`.
 
   Some runs that used to finish with a wrong total now stop with an error. The checks that were `assert`s now raise `WorkflowTotalerError`.
-- All input checks are in one function, `check_inputs`, so what facts-total refuses and what it only warns about is decided in one place. `read_component` only reads a file, and `select_common_coords` subsets the files to the pyear range and to the years and locations they share.
+- Input checks are in a new module, `checks.py`. Each check is a rule that returns findings and doesn't raise or log, and a policy table (`POLICY`) decides which rules are errors and which are warnings. `check_inputs` returns every finding; `get_projections` logs the warnings and raises one `WorkflowTotalerError` listing every error.
+- `read_component` moved to `io.py` and only reads a file. `get_projections` moved to `service.py`; it uses `select_common_coords`, which subsets the files to the pyear range and to the years and locations they share, and `combine_components`.
 - Files are read one at a time and combined with `join="exact"` instead of with `open_mfdataset(join="outer")`. The `year_step` dimension is no longer added to the combined dataset.
 - Tests: removed overlapping tests, checked totals against known values instead of against the code under test, and added an end-to-end test of `run_facts_total`, which had no test. The I/O tests no longer depend on `core.py`.
 

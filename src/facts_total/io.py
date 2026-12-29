@@ -1,7 +1,26 @@
+from dataclasses import dataclass
+
 import xarray as xr
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ComponentFile:
+    """One input file, as read."""
+
+    path: str
+    ds: xr.Dataset
+
+
+def read_component(path: str) -> ComponentFile:
+    """
+    Reads one component-level projection file. Doesn't check, reorder or
+    subset it: see `facts_total.checks.check_inputs` and
+    `facts_total.core.select_common_coords`.
+    """
+    return ComponentFile(path=path, ds=xr.open_dataset(path, chunks="auto"))
 
 
 def write_totaled_projections(

@@ -6,7 +6,7 @@ from facts_total.service import (
 )
 from hypothesis import given, strategies as st
 
-from test_core import YEARS, write_component_dataset
+from helpers import YEARS, write_component_dataset
 
 tuples_of_str = st.lists(
     st.text(alphabet=st.characters(whitelist_categories=("L", "N")), min_size=1),

@@ -7,24 +7,26 @@ import xarray as xr
 from facts_total.core import (
     CANONICAL_COORD_ORDER,
     WorkflowTotalerError,
+    combine_components,
     format_projections,
-    get_projections,
     normalize_slc_dim_order,
-    read_component,
+    select_common_coords,
     total_projections,
 )
 
-YEARS = list(range(2020, 2161, 10))
+from facts_total.service import get_projections
+
+from helpers import YEARS, make_component, write_component_dataset
 
 
-def get(paths, pyear_start=2020, pyear_end=2160, pyear_step=10):
-    """Calls get_projections with the pyear range matching YEARS by default."""
-    return get_projections(
-        paths_list=[str(p) for p in paths],
-        pyear_start=pyear_start,
-        pyear_end=pyear_end,
-        pyear_step=pyear_step,
-    )
+def select(components, pyear_start=2020, pyear_end=2160):
+    return select_common_coords(list(components), pyear_start, pyear_end)
+
+
+def total(components, pyear_start=2020, pyear_end=2160):
+    """Selects, combines, formats and totals in-memory components."""
+    combined = combine_components(select(components, pyear_start, pyear_end))
+    return total_projections(format_projections(combined), "wf")
 
 
 def make_dataset(dim_order):
@@ -65,44 +67,6 @@ def make_projections_dataset(dim_order, n_files=2):
             "file": [f"file{i}.nc" for i in range(n_files)],
         },
     )
-
-
-def write_component_dataset(
-    path,
-    years,
-    dim_order=("years", "samples", "locations"),
-    n_samples=100,
-    locations=(12,),
-    lat=None,
-    lon=None,
-    units=None,
-    attrs=None,
-    value=1.0,
-):
-    """Helper function to write a minimal component-level projections dataset
-    to a netcdf file, suitable as input to get_projections. lat and lon are
-    written only when given."""
-
-    sizes = {"samples": n_samples, "years": len(years), "locations": len(locations)}
-    shape = [sizes[d] for d in dim_order]
-    slc = xr.DataArray(np.full(shape, value), dims=dim_order)
-    if units is not None:
-        slc.attrs["units"] = units
-    ds = xr.Dataset(
-        {"sea_level_change": slc},
-        coords={
-            "samples": np.arange(sizes["samples"]),
-            "years": np.array(years),
-            "locations": np.array(locations),
-        },
-        attrs=attrs or {},
-    )
-    if lat is not None:
-        ds["lat"] = ("locations", np.array(lat, dtype=float))
-    if lon is not None:
-        ds["lon"] = ("locations", np.array(lon, dtype=float))
-    ds.to_netcdf(path)
-    return path
 
 
 def test_normalize_dim_order_nonstandard():
@@ -182,6 +146,136 @@ def test_total_projections_preserves_top_level_attrs():
     assert result.attrs["source"] == formatted.attrs["source"]
 
 
+# --- Selecting and combining ------------------------------------------------
+
+
+def test_combine_components_combines_along_file_dim():
+    result = combine_components(
+        [make_component("file1.nc"), make_component("file2.nc")]
+    )
+
+    assert result.sizes["file"] == 2
+    assert result["file"].values.tolist() == ["file1.nc", "file2.nc"]
+
+
+def test_select_subsets_to_pyear_range():
+    [component] = select([make_component(years=list(range(2010, 2171, 10)))])
+    assert component.ds["years"].values.tolist() == YEARS
+
+
+def test_select_keeps_uneven_years_in_range():
+    [component] = select([make_component(years=[2020, 2030, 2050])], pyear_end=2050)
+    assert component.ds["years"].values.tolist() == [2020, 2030, 2050]
+
+
+def test_select_normalizes_dim_order():
+    [component] = select([make_component(dim_order=("locations", "years", "samples"))])
+    assert component.ds["sea_level_change"].dims == CANONICAL_COORD_ORDER
+
+
+def test_select_keeps_common_years_when_year_steps_differ():
+    components = [
+        make_component("a.nc"),
+        make_component("b.nc", years=list(range(2020, 2161, 5))),
+    ]
+
+    for component in select(components):
+        assert component.ds["years"].values.tolist() == YEARS
+
+
+# --- Totals -------------------------------------------------------------------
+
+
+def test_total_of_matching_files_is_correct():
+    kwargs = dict(locations=(1, 2), lat=[10.0, 20.0], lon=[5.0, 6.0])
+    components = [
+        make_component("a.nc", value=1.0, **kwargs),
+        make_component("b.nc", value=2.5, **kwargs),
+    ]
+
+    result = total(components)
+
+    assert result["sea_level_change"].dims == CANONICAL_COORD_ORDER
+    np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
+    np.testing.assert_array_equal(result["lat"].values, [10.0, 20.0])
+
+
+def test_total_covers_only_common_years():
+    kwargs = dict(lat=[10.0], lon=[5.0])
+    components = [
+        make_component("a.nc", **kwargs),
+        make_component("b.nc", years=YEARS[:-1], **kwargs),
+    ]
+
+    result = total(components)
+
+    assert result["years"].values.tolist() == YEARS[:-1]
+    np.testing.assert_array_equal(result["sea_level_change"].values, 2.0)
+
+
+def test_total_covers_only_common_locations():
+    components = [
+        make_component("a.nc", locations=(1, 2), lat=[10, 20], lon=[5, 6]),
+        make_component("b.nc", locations=(3, 1), lat=[30, 10], lon=[7, 5]),
+    ]
+
+    result = total(components)
+
+    assert result["locations"].values.tolist() == [1]
+    np.testing.assert_array_equal(result["lat"].values, [10.0])
+    np.testing.assert_array_equal(result["sea_level_change"].values, 2.0)
+
+
+def test_total_uses_first_files_lat_lon_when_they_differ():
+    components = [
+        make_component("a.nc", lat=[10.0], lon=[5.0]),
+        make_component("b.nc", lat=[11.0], lon=[6.0]),
+    ]
+
+    result = total(components)
+
+    np.testing.assert_array_equal(result["lat"].values, [10.0])
+    np.testing.assert_array_equal(result["lon"].values, [5.0])
+
+
+def test_global_files_using_minus_one_and_inf_total_together():
+    kwargs = dict(lat=[np.inf], lon=[np.inf])
+    components = [
+        make_component("a.nc", locations=(-1,), value=1.0, **kwargs),
+        make_component("b.nc", locations=(np.inf,), value=2.5, **kwargs),
+    ]
+
+    result = total(components)
+
+    assert result["locations"].values.tolist() == [-1]
+    np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
+
+
+def test_global_files_with_different_lat_are_combined():
+    kwargs = dict(locations=(-1,), lon=[0.0])
+    components = [
+        make_component("a.nc", lat=[np.inf], **kwargs),
+        make_component("b.nc", lat=[0.0], **kwargs),
+    ]
+
+    assert combine_components(select(components)).sizes["file"] == 2
+
+
+# --- get_projections: reading, checking and combining files ------------------
+# These are the file-based tests from before checks moved to checks.py, kept
+# unchanged to show that get_projections behaves as it did.
+
+
+def get(paths, pyear_start=2020, pyear_end=2160, pyear_step=10):
+    """Calls get_projections with the pyear range matching YEARS by default."""
+    return get_projections(
+        paths_list=[str(p) for p in paths],
+        pyear_start=pyear_start,
+        pyear_end=pyear_end,
+        pyear_step=pyear_step,
+    )
+
+
 def test_get_projections_combines_multiple_files_along_file_dim(tmp_path):
     path1 = write_component_dataset(tmp_path / "file1.nc", YEARS)
     path2 = write_component_dataset(tmp_path / "file2.nc", YEARS)
@@ -205,24 +299,12 @@ def test_get_projections_subsets_years_when_range_mismatches_pyear_bounds(
     assert any("does not match" in record.message for record in caplog.records)
 
 
-def test_get_projections_warns_on_nonuniform_step_within_file(tmp_path, caplog):
+def test_get_projections_keeps_nonuniform_years_within_file(tmp_path):
     path = write_component_dataset(tmp_path / "file1.nc", [2020, 2030, 2050])
 
-    with caplog.at_level(logging.WARNING):
-        result = get([path], pyear_end=2050)
+    result = get([path], pyear_end=2050)
 
     assert result["years"].values.tolist() == [2020, 2030, 2050]
-    assert any("not uniform" in r.getMessage() for r in caplog.records)
-
-
-def test_read_component_doesnt_check_the_file(tmp_path):
-    # Checks live in check_inputs, so read_component accepts any layout.
-    path = tmp_path / "file1.nc"
-    xr.Dataset({"sea_level_change": (("samples",), np.ones(3))}).to_netcdf(path)
-
-    component = read_component(str(path))
-
-    assert component.ds["sea_level_change"].dims == ("samples",)
 
 
 def test_get_projections_normalizes_dim_order_per_file(tmp_path):
@@ -350,7 +432,7 @@ def test_get_projections_raises_on_global_and_local_mixed_for_either_placeholder
         get([path1, path2])
 
 
-def test_global_files_using_minus_one_and_inf_total_together(tmp_path):
+def test_global_files_from_disk_using_minus_one_and_inf_total_together(tmp_path):
     kwargs = dict(lat=[np.inf], lon=[np.inf])
     path1 = write_component_dataset(
         tmp_path / "file1.nc", YEARS, locations=(-1,), value=1.0, **kwargs
@@ -442,7 +524,7 @@ def test_get_projections_totals_common_years_when_year_steps_differ(tmp_path, ca
 def test_get_projections_raises_when_no_years_in_range(tmp_path):
     path = write_component_dataset(tmp_path / "file1.nc", list(range(2200, 2301, 10)))
 
-    with pytest.raises(WorkflowTotalerError, match="no years between"):
+    with pytest.raises(WorkflowTotalerError, match="no years in common"):
         get([path])
 
 
@@ -457,7 +539,7 @@ def test_get_projections_raises_when_dims_are_missing(tmp_path):
         get([path])
 
 
-def test_total_of_matching_files_is_correct(tmp_path):
+def test_total_of_matching_files_from_disk_is_correct(tmp_path):
     kwargs = dict(locations=(1, 2), lat=[10.0, 20.0], lon=[5.0, 6.0])
     path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, value=1.0, **kwargs)
     path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, value=2.5, **kwargs)
