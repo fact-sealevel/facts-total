@@ -10,6 +10,7 @@ from facts_total.core import (
     format_projections,
     get_projections,
     normalize_slc_dim_order,
+    read_component,
     total_projections,
 )
 
@@ -204,11 +205,24 @@ def test_get_projections_subsets_years_when_range_mismatches_pyear_bounds(
     assert any("does not match" in record.message for record in caplog.records)
 
 
-def test_get_projections_raises_on_nonuniform_step_within_file(tmp_path):
+def test_get_projections_warns_on_nonuniform_step_within_file(tmp_path, caplog):
     path = write_component_dataset(tmp_path / "file1.nc", [2020, 2030, 2050])
 
-    with pytest.raises(WorkflowTotalerError, match="not uniform"):
-        get([path], pyear_end=2050)
+    with caplog.at_level(logging.WARNING):
+        result = get([path], pyear_end=2050)
+
+    assert result["years"].values.tolist() == [2020, 2030, 2050]
+    assert any("not uniform" in r.getMessage() for r in caplog.records)
+
+
+def test_read_component_doesnt_check_the_file(tmp_path):
+    # Checks live in check_inputs, so read_component accepts any layout.
+    path = tmp_path / "file1.nc"
+    xr.Dataset({"sea_level_change": (("samples",), np.ones(3))}).to_netcdf(path)
+
+    component = read_component(str(path))
+
+    assert component.ds["sea_level_change"].dims == ("samples",)
 
 
 def test_get_projections_normalizes_dim_order_per_file(tmp_path):
@@ -237,12 +251,30 @@ def test_get_projections_raises_on_mismatched_samples(tmp_path):
     assert "five.nc" in str(err.value) and "three.nc" in str(err.value)
 
 
-def test_get_projections_raises_on_mismatched_years_after_subsetting(tmp_path):
-    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS)
-    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS[:-1])
+def test_get_projections_totals_common_years_and_warns_when_years_differ(
+    tmp_path, caplog
+):
+    kwargs = dict(lat=[10.0], lon=[5.0])
+    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, **kwargs)
+    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS[:-1], **kwargs)
 
-    with pytest.raises(WorkflowTotalerError, match="'years' differs"):
-        get([path1, path2])
+    with caplog.at_level(logging.WARNING):
+        result = total_projections(format_projections(get([path1, path2])), "wf")
+
+    assert result["years"].values.tolist() == YEARS[:-1]
+    np.testing.assert_array_equal(result["sea_level_change"].values, 2.0)
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "Years differ" in m and "file1.nc" in m and "file2.nc" in m for m in messages
+    )
+
+
+def test_get_projections_raises_when_files_have_no_years_in_common(tmp_path):
+    path1 = write_component_dataset(tmp_path / "file1.nc", [2020, 2030])
+    path2 = write_component_dataset(tmp_path / "file2.nc", [2040, 2050])
+
+    with pytest.raises(WorkflowTotalerError, match="no years in common"):
+        get([path1, path2], pyear_end=2050)
 
 
 def test_get_projections_accepts_years_that_match_after_subsetting(tmp_path):
@@ -253,11 +285,30 @@ def test_get_projections_accepts_years_that_match_after_subsetting(tmp_path):
     assert result["years"].values.tolist() == YEARS
 
 
-def test_get_projections_raises_on_mismatched_locations(tmp_path):
-    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, locations=(1, 2))
-    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, locations=(1, 3))
+def test_get_projections_totals_common_locations_and_warns_when_they_differ(
+    tmp_path, caplog
+):
+    path1 = write_component_dataset(
+        tmp_path / "file1.nc", YEARS, locations=(1, 2), lat=[10, 20], lon=[5, 6]
+    )
+    path2 = write_component_dataset(
+        tmp_path / "file2.nc", YEARS, locations=(3, 1), lat=[30, 10], lon=[7, 5]
+    )
 
-    with pytest.raises(WorkflowTotalerError, match="'locations' differs"):
+    with caplog.at_level(logging.WARNING):
+        result = total_projections(format_projections(get([path1, path2])), "wf")
+
+    assert result["locations"].values.tolist() == [1]
+    np.testing.assert_array_equal(result["lat"].values, [10.0])
+    np.testing.assert_array_equal(result["sea_level_change"].values, 2.0)
+    assert any("Locations differ" in r.getMessage() for r in caplog.records)
+
+
+def test_get_projections_raises_when_files_have_no_locations_in_common(tmp_path):
+    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, locations=(1,))
+    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, locations=(2,))
+
+    with pytest.raises(WorkflowTotalerError, match="no locations in common"):
         get([path1, path2])
 
 
@@ -271,14 +322,47 @@ def test_get_projections_raises_on_global_and_local_mixed(tmp_path):
 
 
 @pytest.mark.parametrize("coord", ["lat", "lon"])
-def test_get_projections_raises_on_mismatched_lat_lon_for_local_files(tmp_path, coord):
+def test_get_projections_warns_on_mismatched_lat_lon_for_local_files(
+    tmp_path, caplog, coord
+):
     coords1 = {"lat": [10.0], "lon": [5.0]}
     coords2 = {**coords1, coord: [coords1[coord][0] + 1]}
     path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, **coords1)
     path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, **coords2)
 
-    with pytest.raises(WorkflowTotalerError, match=f"'{coord}' differs"):
+    with caplog.at_level(logging.WARNING):
+        result = format_projections(get([path1, path2]))
+
+    np.testing.assert_array_equal(result[coord].values, coords1[coord])
+    assert any(f"'{coord}' differs" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("placeholder", [-1, np.inf])
+def test_get_projections_raises_on_global_and_local_mixed_for_either_placeholder(
+    tmp_path, placeholder
+):
+    path1 = write_component_dataset(
+        tmp_path / "global.nc", YEARS, locations=(placeholder,)
+    )
+    path2 = write_component_dataset(tmp_path / "local.nc", YEARS, locations=(12,))
+
+    with pytest.raises(WorkflowTotalerError, match="Global .* and local"):
         get([path1, path2])
+
+
+def test_global_files_using_minus_one_and_inf_total_together(tmp_path):
+    kwargs = dict(lat=[np.inf], lon=[np.inf])
+    path1 = write_component_dataset(
+        tmp_path / "file1.nc", YEARS, locations=(-1,), value=1.0, **kwargs
+    )
+    path2 = write_component_dataset(
+        tmp_path / "file2.nc", YEARS, locations=(np.inf,), value=2.5, **kwargs
+    )
+
+    result = total_projections(format_projections(get([path1, path2])), "wf")
+
+    assert result["locations"].values.tolist() == [-1]
+    np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
 
 
 def test_get_projections_ignores_lat_lon_for_global_files(tmp_path):
@@ -292,20 +376,26 @@ def test_get_projections_ignores_lat_lon_for_global_files(tmp_path):
     assert result.sizes["file"] == 2
 
 
-def test_get_projections_raises_on_units_other_than_mm(tmp_path):
+def test_get_projections_warns_on_units_other_than_mm(tmp_path, caplog):
     path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, units="mm")
     path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, units="m")
 
-    with pytest.raises(WorkflowTotalerError, match="units 'm'"):
-        get([path1, path2])
+    with caplog.at_level(logging.WARNING):
+        result = get([path1, path2])
+
+    assert result.sizes["file"] == 2
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("units 'm'" in m and "file2.nc" in m for m in messages)
 
 
-def test_get_projections_accepts_mm_or_missing_units(tmp_path):
+def test_get_projections_doesnt_warn_on_mm_or_missing_units(tmp_path, caplog):
     path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, units="mm")
     path2 = write_component_dataset(tmp_path / "file2.nc", YEARS)
 
-    result = get([path1, path2])
-    assert result.sizes["file"] == 2
+    with caplog.at_level(logging.WARNING):
+        get([path1, path2])
+
+    assert not any("units" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize(
@@ -336,12 +426,17 @@ def test_get_projections_warns_when_global_attrs_missing(tmp_path, caplog):
         assert any(f"don't record '{attr}'" in m and "file2.nc" in m for m in messages)
 
 
-def test_get_projections_raises_when_year_steps_differ_between_files(tmp_path):
+def test_get_projections_totals_common_years_when_year_steps_differ(tmp_path, caplog):
     path1 = write_component_dataset(tmp_path / "file1.nc", YEARS)
     path2 = write_component_dataset(tmp_path / "file2.nc", list(range(2020, 2161, 5)))
 
-    with pytest.raises(WorkflowTotalerError, match="Year steps are not the same"):
-        get([path1, path2])
+    with caplog.at_level(logging.WARNING):
+        result = get([path1, path2])
+
+    assert result["years"].values.tolist() == YEARS
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("year step of 5" in m and "file2.nc" in m for m in messages)
+    assert any("Years differ" in m for m in messages)
 
 
 def test_get_projections_raises_when_no_years_in_range(tmp_path):
