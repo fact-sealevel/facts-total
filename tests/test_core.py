@@ -299,14 +299,12 @@ def test_get_projections_subsets_years_when_range_mismatches_pyear_bounds(
     assert any("does not match" in record.message for record in caplog.records)
 
 
-def test_get_projections_warns_on_nonuniform_step_within_file(tmp_path, caplog):
+def test_get_projections_keeps_nonuniform_years_within_file(tmp_path):
     path = write_component_dataset(tmp_path / "file1.nc", [2020, 2030, 2050])
 
-    with caplog.at_level(logging.WARNING):
-        result = get([path], pyear_end=2050)
+    result = get([path], pyear_end=2050)
 
     assert result["years"].values.tolist() == [2020, 2030, 2050]
-    assert any("not uniform" in r.getMessage() for r in caplog.records)
 
 
 def test_get_projections_normalizes_dim_order_per_file(tmp_path):
@@ -526,7 +524,7 @@ def test_get_projections_totals_common_years_when_year_steps_differ(tmp_path, ca
 def test_get_projections_raises_when_no_years_in_range(tmp_path):
     path = write_component_dataset(tmp_path / "file1.nc", list(range(2200, 2301, 10)))
 
-    with pytest.raises(WorkflowTotalerError, match="no years between"):
+    with pytest.raises(WorkflowTotalerError, match="no years in common"):
         get([path])
 
 

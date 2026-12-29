@@ -18,14 +18,12 @@ from facts_total.checks import (
     check_global_local_mix,
     check_inputs,
     check_lat_lon_match,
-    check_layout,
+    check_dataset_layout,
     check_locations_match,
     check_pyear_range,
     check_samples_match,
     check_units,
     check_year_step_matches,
-    check_year_step_uniform,
-    check_years_in_range,
     check_years_match,
     errors,
     warnings,
@@ -104,15 +102,15 @@ def test_check_inputs_stops_after_a_structural_finding():
 
     findings = check_inputs([bad, good], 2020, 2160, 10)
 
-    # Only the layout error: samples-match etc. never ran.
-    assert rules(findings) == ["layout"]
+    # Only the dataset-layout error: samples-match etc. never ran.
+    assert rules(findings) == ["dataset-layout"]
     assert findings[0].paths == ("bad.nc",)
 
 
-# --- Structural rules -------------------------------------------------------
+# --- Structural rule --------------------------------------------------------
 
 
-def test_layout_flags_missing_dimensions():
+def test_dataset_layout_flags_missing_dimensions():
     component = ComponentFile(
         "a.nc",
         xr.Dataset(
@@ -121,23 +119,15 @@ def test_layout_flags_missing_dimensions():
         ),
     )
 
-    [found] = check_layout(ctx(component))
+    [found] = check_dataset_layout(ctx(component))
 
-    assert found.rule == "layout" and found.level is Level.ERROR
+    assert found.rule == "dataset-layout" and found.level is Level.ERROR
     assert "expected" in found.message
 
 
-def test_layout_accepts_any_dimension_order():
+def test_dataset_layout_accepts_any_dimension_order():
     component = make_component(dim_order=("locations", "years", "samples"))
-    assert check_layout(ctx(component)) == []
-
-
-def test_years_in_range_flags_file_with_no_years_in_range():
-    component = make_component(years=list(range(2200, 2301, 10)))
-
-    [found] = check_years_in_range(ctx(component))
-
-    assert found.level is Level.ERROR and "no years between" in found.message
+    assert check_dataset_layout(ctx(component)) == []
 
 
 # --- Each file ----------------------------------------------------------------
@@ -151,12 +141,13 @@ def test_pyear_range_warns_when_file_extends_beyond_range():
     assert found.level is Level.WARNING and "does not match" in found.message
 
 
-def test_year_step_uniform_warns_on_uneven_steps():
-    component = make_component(years=[2020, 2030, 2050])
+def test_uneven_years_shared_by_every_file_give_no_year_findings():
+    # They total correctly; years-match would report them if files differed.
+    components = two(years=[2020, 2030, 2050])
 
-    [found] = check_year_step_uniform(ctx(component, pyear_end=2050))
+    findings = check_inputs(list(components), 2020, 2050, 10)
 
-    assert found.level is Level.WARNING and "not uniform" in found.message
+    assert [f for f in findings if f.rule != "attrs-recorded"] == []
 
 
 def test_year_step_matches_warns_when_step_differs_from_pyear_step():
@@ -192,6 +183,15 @@ def test_global_local_mix_flags_either_placeholder(placeholder):
     assert found.paths == ("a.nc", "b.nc")
 
 
+def test_global_local_mix_is_the_only_location_error():
+    # They never share a location; common-locations doesn't report it again.
+    components = two(first={"locations": (-1,)}, second={"locations": (12,)})
+
+    findings = check_inputs(list(components), 2020, 2160, 10)
+
+    assert rules(errors(findings)) == ["global-local-mix"]
+
+
 def test_global_files_using_minus_one_and_inf_have_common_locations():
     components = two(first={"locations": (-1,)}, second={"locations": (np.inf,)})
     context = ctx(*components)
@@ -220,6 +220,15 @@ def test_common_years_flags_files_with_no_years_in_common():
 
     assert found.level is Level.ERROR and "no years in common" in found.message
     assert check_years_match(context) == []
+
+
+def test_common_years_flags_a_file_with_no_years_in_range():
+    components = two(second={"years": list(range(2200, 2301, 10))})
+
+    [found] = check_common_years(ctx(*components))
+
+    assert found.level is Level.ERROR
+    assert "b.nc: no values" in found.message
 
 
 def test_years_match_warns_when_years_differ():

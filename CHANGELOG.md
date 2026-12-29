@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
   It logs a warning and carries on when:
   - `years` differ between files (only the common years are totaled), including when year steps differ between files;
-  - year steps aren't uniform within a file, or differ from `--pyear-step`;
+  - a file's year step differs from `--pyear-step`;
   - `locations` differ between files (only the common locations are totaled);
   - local files have different `lat` or `lon` (the first file's are used);
   - `sea_level_change` declares `units` other than `mm`;

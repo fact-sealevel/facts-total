@@ -43,12 +43,10 @@ class Level(Enum):
 # selection for samples: making "samples-match" a warning would sum different
 # samples, which is statistically invalid.
 POLICY: Dict[str, Level] = {
-    # Structural: the other rules can't run unless these pass.
-    "layout": Level.ERROR,
-    "years-in-range": Level.ERROR,
+    # Structural: the other rules can't run unless this passes.
+    "dataset-layout": Level.ERROR,
     # Each file.
     "pyear-range": Level.WARNING,
-    "year-step-uniform": Level.WARNING,
     "year-step-matches": Level.WARNING,
     "units": Level.WARNING,
     # Between files.
@@ -63,11 +61,9 @@ POLICY: Dict[str, Level] = {
     "attrs-recorded": Level.WARNING,
 }
 
-# Rules that must stay errors: with no layout, no years in range, or nothing
-# in common, there is nothing to total.
-FIXED_ERRORS = frozenset(
-    {"layout", "years-in-range", "common-years", "common-locations"}
-)
+# Rules that must stay errors: with the wrong dataset layout, or no years or
+# locations in common, there is nothing to total.
+FIXED_ERRORS = frozenset({"dataset-layout", "common-years", "common-locations"})
 
 
 @dataclass(frozen=True)
@@ -105,7 +101,7 @@ def _describe_each(values: Dict[str, np.ndarray]) -> str:
 class CheckContext:
     """
     The inputs to the rules, and values several rules need. The derived values
-    are computed when first used, so the structural rules can run before
+    are computed when first used, so the structural rule can run before
     anything reads 'years'.
     """
 
@@ -157,38 +153,32 @@ class CheckContext:
 Rule = Callable[[CheckContext], List[Finding]]
 
 
-# --- Structural rules ---------------------------------------------------------
+# --- Structural rule ----------------------------------------------------------
 
 
-def check_layout(ctx: CheckContext) -> List[Finding]:
-    """'sea_level_change' has the 'samples', 'years' and 'locations' dims."""
+def check_dataset_layout(ctx: CheckContext) -> List[Finding]:
+    """
+    Each file's dataset has the layout the totaling needs: 'sea_level_change'
+    is indexed by 'samples', 'years' and 'locations'.
+
+    The dimensions can be in any order, and 'sea_level_change' can have other
+    dimensions too: only missing ones are reported. Every other rule reads
+    these dimensions, so `check_inputs` runs this rule first and stops if it
+    finds anything.
+    """
     found = []
     for c in ctx.components:
         dims = c.ds["sea_level_change"].dims
         if not set(CANONICAL_COORD_ORDER) <= set(dims):
             found.append(
                 finding(
-                    "layout",
+                    "dataset-layout",
                     f"sea_level_change in {c.path} has dimensions {dims}; "
                     f"expected {CANONICAL_COORD_ORDER}.",
                     c.path,
                 )
             )
     return found
-
-
-def check_years_in_range(ctx: CheckContext) -> List[Finding]:
-    """Each file has at least one year in the pyear range."""
-    return [
-        finding(
-            "years-in-range",
-            f"{path} has no years between pyear-start ({ctx.pyear_start}) and "
-            f"pyear-end ({ctx.pyear_end}).",
-            path,
-        )
-        for path, years in ctx.years.items()
-        if len(years) == 0
-    ]
 
 
 # --- Each file ------------------------------------------------------------------
@@ -213,24 +203,12 @@ def check_pyear_range(ctx: CheckContext) -> List[Finding]:
     return found
 
 
-def check_year_step_uniform(ctx: CheckContext) -> List[Finding]:
-    """A file's year steps are uniform within the pyear range."""
-    found = []
-    for path, years in ctx.years.items():
-        steps = np.unique(np.diff(years))
-        if len(steps) > 1:
-            found.append(
-                finding(
-                    "year-step-uniform",
-                    f"Year steps in {path} are not uniform: {steps}",
-                    path,
-                )
-            )
-    return found
-
-
 def check_year_step_matches(ctx: CheckContext) -> List[Finding]:
-    """A file's year step equals pyear-step."""
+    """
+    A file's year step equals pyear-step. Only checked for files whose years
+    are evenly spaced: uneven years total correctly if every file has them, and
+    'years-match' reports them if not.
+    """
     found = []
     for path, years in ctx.years.items():
         steps = np.unique(np.diff(years))
@@ -307,7 +285,10 @@ def check_samples_match(ctx: CheckContext) -> List[Finding]:
 
 
 def check_common_years(ctx: CheckContext) -> List[Finding]:
-    """The files have at least one year in common."""
+    """
+    The files have at least one year in common within the pyear range. This
+    also catches a file with no years in the range.
+    """
     if len(ctx.common_years) > 0:
         return []
     return [
@@ -338,8 +319,12 @@ def check_years_match(ctx: CheckContext) -> List[Finding]:
 
 
 def check_common_locations(ctx: CheckContext) -> List[Finding]:
-    """The files have at least one location in common."""
-    if len(ctx.common_locations) > 0:
+    """
+    The files have at least one location in common. Skipped when global and
+    local files are mixed: they never share a location, and 'global-local-mix'
+    already reports that.
+    """
+    if (ctx.global_paths and ctx.local_paths) or len(ctx.common_locations) > 0:
         return []
     return [
         finding(
@@ -430,12 +415,11 @@ def check_attrs_recorded(ctx: CheckContext) -> List[Finding]:
 
 
 # Run in order; check_inputs stops after the first that finds anything.
-STRUCTURAL_RULES: List[Rule] = [check_layout, check_years_in_range]
+STRUCTURAL_RULES: List[Rule] = [check_dataset_layout]
 
 # Run only if every structural rule passed; all of them run.
 RULES: List[Rule] = [
     check_pyear_range,
-    check_year_step_uniform,
     check_year_step_matches,
     check_units,
     check_global_local_mix,
