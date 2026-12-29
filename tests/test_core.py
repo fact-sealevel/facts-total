@@ -13,6 +13,18 @@ from facts_total.core import (
     total_projections,
 )
 
+YEARS = list(range(2020, 2161, 10))
+
+
+def get(paths, pyear_start=2020, pyear_end=2160, pyear_step=10):
+    """Calls get_projections with the pyear range matching YEARS by default."""
+    return get_projections(
+        paths_list=[str(p) for p in paths],
+        pyear_start=pyear_start,
+        pyear_end=pyear_end,
+        pyear_step=pyear_step,
+    )
+
 
 def make_dataset(dim_order):
     """Helper function to create minimal dataset"""
@@ -35,10 +47,9 @@ def make_projections_dataset(dim_order, n_files=2):
 
     sizes = {"samples": 100, "years": 15, "locations": 1, "file": n_files}
     shape = [sizes[d] for d in dim_order]
-    n_locations = sizes["locations"]
-    lat_values = (
-        np.arange(n_files * n_locations).reshape(n_files, n_locations).astype(float)
-    )
+    # Every file has the same lat/lon, as real inputs must (get_projections
+    # checks this for local files).
+    lat_values = np.tile(np.arange(sizes["locations"], dtype=float), (n_files, 1))
     lon_values = lat_values + 100
     return xr.Dataset(
         {
@@ -94,24 +105,20 @@ def write_component_dataset(
 
 
 def test_normalize_dim_order_nonstandard():
-    ds = make_dataset(("years", "samples", "locations"))
+    ds = make_dataset(("years", "locations", "samples"))
+    # Copy before the call: normalize_slc_dim_order changes ds in place.
+    expected = ds["sea_level_change"].transpose("samples", "years", "locations").copy()
+
     result = normalize_slc_dim_order(ds)
+
     assert result["sea_level_change"].dims == ("samples", "years", "locations")
+    np.testing.assert_array_equal(result["sea_level_change"].values, expected.values)
 
 
 def test_normalize_dim_order_already_canonical():
     ds = make_dataset(("samples", "years", "locations"))
     result = normalize_slc_dim_order(ds)
     assert result["sea_level_change"].dims == ("samples", "years", "locations")
-
-
-def test_normalize_dim_data_unchanged():
-    ds = make_dataset(("years", "locations", "samples"))
-    result = normalize_slc_dim_order(ds)
-    np.testing.assert_array_equal(
-        result["sea_level_change"].values,
-        ds["sea_level_change"].transpose("samples", "years", "locations").values,
-    )
 
 
 def test_format_projections_returns_ds_with_correct_dim_order():
@@ -151,10 +158,8 @@ def test_total_projections_sums_over_file_dim():
     result = total_projections(formatted, workflow_name="test_workflow")
 
     assert "file" not in result.dims
-    np.testing.assert_array_equal(
-        result["sea_level_change"].values,
-        formatted["sea_level_change"].sum(dim="file").values,
-    )
+    # Two files of ones.
+    np.testing.assert_array_equal(result["sea_level_change"].values, 2.0)
 
 
 def test_total_projections_sets_sea_level_change_attrs():
@@ -177,34 +182,22 @@ def test_total_projections_preserves_top_level_attrs():
 
 
 def test_get_projections_combines_multiple_files_along_file_dim(tmp_path):
-    years = list(range(2020, 2161, 10))
-    path1 = write_component_dataset(tmp_path / "file1.nc", years)
-    path2 = write_component_dataset(tmp_path / "file2.nc", years)
+    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS)
+    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS)
 
-    result = get_projections(
-        paths_list=[str(path1), str(path2)],
-        pyear_start=2020,
-        pyear_end=2160,
-        pyear_step=10,
-    )
+    result = get([path1, path2])
 
     assert result.sizes["file"] == 2
-    assert sorted(result["file"].values.tolist()) == sorted([str(path1), str(path2)])
+    assert result["file"].values.tolist() == [str(path1), str(path2)]
 
 
 def test_get_projections_subsets_years_when_range_mismatches_pyear_bounds(
     tmp_path, caplog
 ):
-    years = list(range(2010, 2171, 10))
-    path = write_component_dataset(tmp_path / "file1.nc", years)
+    path = write_component_dataset(tmp_path / "file1.nc", list(range(2010, 2171, 10)))
 
     with caplog.at_level(logging.WARNING):
-        result = get_projections(
-            paths_list=[str(path)],
-            pyear_start=2020,
-            pyear_end=2160,
-            pyear_step=10,
-        )
+        result = get([path])
 
     assert result["years"].min().item() == 2020
     assert result["years"].max().item() == 2160
@@ -212,30 +205,18 @@ def test_get_projections_subsets_years_when_range_mismatches_pyear_bounds(
 
 
 def test_get_projections_raises_on_nonuniform_step_within_file(tmp_path):
-    years = [2020, 2030, 2050]
-    path = write_component_dataset(tmp_path / "file1.nc", years)
+    path = write_component_dataset(tmp_path / "file1.nc", [2020, 2030, 2050])
 
     with pytest.raises(WorkflowTotalerError, match="not uniform"):
-        get_projections(
-            paths_list=[str(path)],
-            pyear_start=2020,
-            pyear_end=2050,
-            pyear_step=10,
-        )
+        get([path], pyear_end=2050)
 
 
 def test_get_projections_normalizes_dim_order_per_file(tmp_path):
-    years = list(range(2020, 2161, 10))
     path = write_component_dataset(
-        tmp_path / "file1.nc", years, dim_order=("locations", "years", "samples")
+        tmp_path / "file1.nc", YEARS, dim_order=("locations", "years", "samples")
     )
 
-    result = get_projections(
-        paths_list=[str(path)],
-        pyear_start=2020,
-        pyear_end=2160,
-        pyear_step=10,
-    )
+    result = get([path])
 
     dims = tuple(
         d for d in result["sea_level_change"].dims if d in CANONICAL_COORD_ORDER
@@ -244,17 +225,6 @@ def test_get_projections_normalizes_dim_order_per_file(tmp_path):
 
 
 # --- Checks that files belong together ------------------------------------
-
-YEARS = list(range(2020, 2161, 10))
-
-
-def get(paths, pyear_start=2020, pyear_end=2160, pyear_step=10):
-    return get_projections(
-        paths_list=[str(p) for p in paths],
-        pyear_start=pyear_start,
-        pyear_end=pyear_end,
-        pyear_step=pyear_step,
-    )
 
 
 def test_get_projections_raises_on_mismatched_samples(tmp_path):
@@ -300,19 +270,14 @@ def test_get_projections_raises_on_global_and_local_mixed(tmp_path):
     assert "global.nc" in str(err.value) and "local.nc" in str(err.value)
 
 
-def test_get_projections_raises_on_mismatched_lat_for_local_files(tmp_path):
-    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, lat=[10.0], lon=[5.0])
-    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, lat=[11.0], lon=[5.0])
+@pytest.mark.parametrize("coord", ["lat", "lon"])
+def test_get_projections_raises_on_mismatched_lat_lon_for_local_files(tmp_path, coord):
+    coords1 = {"lat": [10.0], "lon": [5.0]}
+    coords2 = {**coords1, coord: [coords1[coord][0] + 1]}
+    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, **coords1)
+    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, **coords2)
 
-    with pytest.raises(WorkflowTotalerError, match="'lat' differs"):
-        get([path1, path2])
-
-
-def test_get_projections_raises_on_mismatched_lon_for_local_files(tmp_path):
-    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, lat=[10.0], lon=[5.0])
-    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, lat=[10.0], lon=[6.0])
-
-    with pytest.raises(WorkflowTotalerError, match="'lon' differs"):
+    with pytest.raises(WorkflowTotalerError, match=f"'{coord}' differs"):
         get([path1, path2])
 
 

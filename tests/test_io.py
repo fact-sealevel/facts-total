@@ -1,34 +1,33 @@
 import numpy as np
 import xarray as xr
 
-from facts_total.core import format_projections, total_projections
 from facts_total.io import write_totaled_projections
-
-from test_core import make_projections_dataset
 
 
 def make_totaled_dataset():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
-    formatted = format_projections(ds)
-    return total_projections(formatted, workflow_name="test_workflow")
-
-
-def test_write_totaled_projections_creates_file(tmp_path):
-    outpath = tmp_path / "totaled.nc"
-    totaled_ds = make_totaled_dataset()
-
-    write_totaled_projections(str(outpath), totaled_ds)
-
-    assert outpath.exists()
-
-
-def test_write_totaled_projections_returns_none(tmp_path):
-    outpath = tmp_path / "totaled.nc"
-    totaled_ds = make_totaled_dataset()
-
-    result = write_totaled_projections(str(outpath), totaled_ds)
-
-    assert result is None
+    """Helper function to build a minimal totaled dataset directly, so these
+    tests depend only on io.py."""
+    years = np.arange(2020, 2161, 10)
+    return xr.Dataset(
+        {
+            "sea_level_change": xr.DataArray(
+                np.full((100, len(years), 1), 2.0),
+                dims=("samples", "years", "locations"),
+                attrs={
+                    "units": "mm",
+                    "missing_value": np.nan,
+                    "workflow_name": "test_workflow",
+                },
+            ),
+            "lat": xr.DataArray([0.0], dims="locations"),
+            "lon": xr.DataArray([100.0], dims="locations"),
+        },
+        coords={"samples": np.arange(100), "years": years, "locations": [12]},
+        attrs={
+            "source": "FACTS2: Post-processing total among available "
+            "contributors: file0.nc,file1.nc"
+        },
+    )
 
 
 def test_write_totaled_projections_data_roundtrips(tmp_path):
