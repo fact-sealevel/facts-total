@@ -1,12 +1,10 @@
 # facts-total
 
-This is a minimal prototype of a total module for summing sealevel rise projections generated from different sources and modules. `facts-total` is a CLI tool that accepts a path to each netCDF file you would like summed as well as an output path where the summed result will be written. Each input netCDF file represents output from a FACTS sea level component module. It is the responsibility of the user to ensure that the desired and correct files are specified; check that file paths are correct and that each file specified belongs to the same scale ('global' or 'local'). 
+This is a minimal prototype of a total module for summing sealevel rise projections generated from different sources and modules. `facts-total` is a CLI tool that accepts a path to each netCDF file you would like summed as well as an output path where the summed result will be written. Each input netCDF file represents output from a FACTS sea level component module. It is the responsibility of the user to ensure that the desired and correct files are specified.
 
-It is possible to run multiple FACTS sea-level components with different default values for common parameters such as `pyear-start` and `pyear-end`. If that happens, `total` will not cause a failure, but will show a message similar to the following: 
-```shell
-⚠️⚠️ Start years are not the same across all datasets. Check default
-values of --pyear-start in these modules. Received: [YYYY YYYY]. ⚠️⚠️
-```
+`facts-total` stops with an error if the files can't be totaled together: if they mix global (`locations = -1`) and local files; if their `samples`, `years` or `locations` differ; if local files' `lat` or `lon` differ; if `sea_level_change` has units other than `mm`; or if files record different `scenario` or `baseyear` attributes. The error names the files involved.
+
+Sea-level components can be run with different values for common parameters such as `pyear-start` and `pyear-end`. `facts-total` subsets each file to the `--pyear-start` to `--pyear-end` range and logs a warning when it does. If the years still differ between files after subsetting, for example because a file ends before `--pyear-end`, or the year step differs between files, `facts-total` stops with an error.
 
 ## Example usage 
 

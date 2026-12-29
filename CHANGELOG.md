@@ -5,7 +5,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased] 
 
+### Fixed
+- Files with different `samples`, `years` (after subsetting to `--pyear-start`/`--pyear-end`) or `locations` were combined by filling the gaps with NaN, and the sum skipped NaN, so the total was wrong without an error. For example, totaling a 5-sample file and a 3-sample file of ones gave `[2, 2, 2, 1, 1]`. These files now raise `WorkflowTotalerError`.
 
+### Changed
+- facts-total now raises `WorkflowTotalerError`, naming the files involved, when:
+  - `samples`, `years` or `locations` differ between files;
+  - global (`locations = -1`) and local files are totaled together;
+  - local files have different `lat` or `lon`;
+  - `sea_level_change` declares `units` other than `mm`;
+  - files record different `scenario` or `baseyear` global attributes (a file that doesn't record one logs a warning);
+  - year steps differ between files, or aren't uniform within a file;
+  - a file has no years between `--pyear-start` and `--pyear-end`;
+  - `sea_level_change` lacks the `samples`, `years` or `locations` dimension.
+
+  Some runs that used to finish, with a warning or a wrong total, now stop with one of these errors. The checks that were `assert`s now raise `WorkflowTotalerError`.
+- Files are read one at a time and combined with `join="exact"` instead of with `open_mfdataset(join="outer")`. The `year_step` dimension is no longer added to the combined dataset.
+- Tests: removed overlapping tests, checked totals against known values instead of against the code under test, and added an end-to-end test of `run_facts_total`, which had no test. The I/O tests no longer depend on `core.py`.
 
 ## [0.2.1] 
 
