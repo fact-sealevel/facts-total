@@ -6,20 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased] 
 
 ### Fixed
-- Files with different `samples`, `years` (after subsetting to `--pyear-start`/`--pyear-end`) or `locations` were combined by filling the gaps with NaN, and the sum skipped NaN, so the total was wrong without an error. For example, totaling a 5-sample file and a 3-sample file of ones gave `[2, 2, 2, 1, 1]`. These files now raise `WorkflowTotalerError`.
+- Files with different `samples`, `years` (after subsetting to `--pyear-start`/`--pyear-end`) or `locations` were combined by filling the gaps with NaN, and the sum skipped NaN, so the total was wrong without an error. For example, totaling a 5-sample file and a 3-sample file of ones gave `[2, 2, 2, 1, 1]`. Files with different `samples` now raise `WorkflowTotalerError`. When `years` or `locations` differ, only the years and locations every file has are totaled, with a warning listing each file's values.
 
 ### Changed
-- facts-total now raises `WorkflowTotalerError`, naming the files involved, when:
-  - `samples`, `years` or `locations` differ between files;
-  - global (`locations = -1`) and local files are totaled together;
-  - local files have different `lat` or `lon`;
-  - `sea_level_change` declares `units` other than `mm`;
-  - files record different `scenario` or `baseyear` global attributes (a file that doesn't record one logs a warning);
-  - year steps differ between files, or aren't uniform within a file;
-  - a file has no years between `--pyear-start` and `--pyear-end`;
+- facts-total now raises `WorkflowTotalerError`, naming the files involved, only where a total would be invalid or impossible:
+  - `samples` differ between files;
+  - global (`locations` is `-1` or `inf`) and local files are totaled together. Global files using `-1` and `inf` total together, and the total uses `-1`;
+  - files record different `scenario` or `baseyear` global attributes;
+  - a file has no years between `--pyear-start` and `--pyear-end`, or the files have no years or locations in common;
   - `sea_level_change` lacks the `samples`, `years` or `locations` dimension.
 
-  Some runs that used to finish, with a warning or a wrong total, now stop with one of these errors. The checks that were `assert`s now raise `WorkflowTotalerError`.
+  It logs a warning and carries on when:
+  - `years` differ between files (only the common years are totaled), including when year steps differ between files;
+  - year steps aren't uniform within a file, or differ from `--pyear-step`;
+  - `locations` differ between files (only the common locations are totaled);
+  - local files have different `lat` or `lon` (the first file's are used);
+  - `sea_level_change` declares `units` other than `mm`;
+  - a file doesn't record `scenario` or `baseyear`.
+
+  Some runs that used to finish with a wrong total now stop with an error. The checks that were `assert`s now raise `WorkflowTotalerError`.
+- All input checks are in one function, `check_inputs`, so what facts-total refuses and what it only warns about is decided in one place. `read_component` only reads a file, and `select_common_coords` subsets the files to the pyear range and to the years and locations they share.
 - Files are read one at a time and combined with `join="exact"` instead of with `open_mfdataset(join="outer")`. The `year_step` dimension is no longer added to the combined dataset.
 - Tests: removed overlapping tests, checked totals against known values instead of against the code under test, and added an end-to-end test of `run_facts_total`, which had no test. The I/O tests no longer depend on `core.py`.
 
