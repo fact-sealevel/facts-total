@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
   Some runs that used to finish, with a warning or a wrong total, now stop with one of these errors. The checks that were `assert`s now raise `WorkflowTotalerError`.
 - Files are read one at a time and combined with `join="exact"` instead of with `open_mfdataset(join="outer")`. The `year_step` dimension is no longer added to the combined dataset.
+- Tests: removed overlapping tests, checked totals against known values instead of against the code under test, and added an end-to-end test of `run_facts_total`, which had no test. The I/O tests no longer depend on `core.py`.
 
 ## [0.2.1] 
 
