@@ -3,6 +3,7 @@
 import numpy as np
 import xarray as xr
 
+from facts_total.core import to_internal_names
 from facts_total.io import ComponentFile
 
 YEARS = list(range(2020, 2161, 10))
@@ -19,8 +20,9 @@ def make_component_dataset(
     attrs=None,
     value=1.0,
 ):
-    """A minimal component-level projections dataset. lat and lon are added
-    only when given."""
+    """A minimal component-level projections dataset, using the legacy
+    dimension names as files on disk do. lat and lon are added only when
+    given."""
     sizes = {"samples": n_samples, "years": len(years), "locations": len(locations)}
     shape = [sizes[d] for d in dim_order]
     slc = xr.DataArray(np.full(shape, value), dims=dim_order)
@@ -43,8 +45,10 @@ def make_component_dataset(
 
 
 def make_component(path="file.nc", **kwargs):
-    """A ComponentFile held in memory, for tests that don't need a file."""
-    return ComponentFile(path=path, ds=make_component_dataset(**kwargs))
+    """A ComponentFile held in memory, as load_and_check gives it: with the
+    internal dimension names. For tests that don't need a file."""
+    ds = to_internal_names(make_component_dataset(**kwargs))
+    return ComponentFile(path=path, ds=ds)
 
 
 def write_component_dataset(path, years=YEARS, **kwargs):

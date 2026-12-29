@@ -13,10 +13,71 @@ class WorkflowTotalerError(Exception):
     pass
 
 
-CANONICAL_COORD_ORDER = ("samples", "years", "locations")
+# Dimension names used inside facts-total. Input files may use the legacy
+# plural names; load_and_check renames them on reading, and to_legacy_layout
+# renames them back just before writing.
+CANONICAL_COORD_ORDER = ("sample", "year", "location")
+
+# Legacy dimension name -> internal dimension name.
+LEGACY_TO_INTERNAL_NAMES = {
+    "samples": "sample",
+    "years": "year",
+    "locations": "location",
+}
 
 # Location written for global files. Inputs may use -1 or inf.
 GLOBAL_LOCATION = -1
+
+
+def to_internal_names(ds: xr.Dataset) -> xr.Dataset:
+    """
+    Renames the legacy dimensions 'samples', 'years' and 'locations' to
+    'sample', 'year' and 'location', where present.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Dataset as read from a component file.
+
+    Returns
+    -------
+    xr.Dataset
+        Dataset using the internal dimension names.
+    """
+    return ds.rename(
+        {
+            k: v
+            for k, v in LEGACY_TO_INTERNAL_NAMES.items()
+            if k in ds.dims or k in ds.variables
+        }
+    )
+
+
+def to_legacy_layout(ds: xr.Dataset) -> xr.Dataset:
+    """
+    Converts a totaled dataset to the layout facts-total writes: renames
+    'sample', 'year' and 'location' back to 'samples', 'years' and 'locations'.
+
+    This is the only place that knows the output layout, so a change to the
+    output (release 2) only changes this function.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Totaled dataset using the internal dimension names.
+
+    Returns
+    -------
+    xr.Dataset
+        Dataset using the legacy dimension names.
+    """
+    return ds.rename(
+        {
+            v: k
+            for k, v in LEGACY_TO_INTERNAL_NAMES.items()
+            if v in ds.dims or v in ds.variables
+        }
+    )
 
 
 def normalize_slc_dim_order(ds: xr.Dataset) -> xr.Dataset:
@@ -44,7 +105,7 @@ def normalize_slc_dim_order(ds: xr.Dataset) -> xr.Dataset:
 
 def is_global(component: ComponentFile) -> bool:
     """A file is global if its only location is the placeholder -1 or inf."""
-    locations = component.ds["locations"].values
+    locations = component.ds["location"].values
     return len(locations) == 1 and (locations[0] == -1 or locations[0] == np.inf)
 
 
@@ -53,7 +114,7 @@ def with_global_location(component: ComponentFile) -> ComponentFile:
     that global files using -1 and inf line up."""
     if not is_global(component):
         return component
-    ds = component.ds.assign_coords(locations=[GLOBAL_LOCATION])
+    ds = component.ds.assign_coords(location=[GLOBAL_LOCATION])
     return ComponentFile(path=component.path, ds=ds)
 
 
@@ -66,7 +127,7 @@ def years_in_range(
     Parameters
     ----------
     component : ComponentFile
-        A ComponentFile object containing the dataset with a 'years' coordinate.
+        A ComponentFile object containing the dataset with a 'year' coordinate.
     pyear_start : int
         First year in the specified range.
     pyear_end : int
@@ -77,7 +138,7 @@ def years_in_range(
     np.ndarray
         Array of years within the specified range.
     """
-    years = component.ds["years"].values
+    years = component.ds["year"].values
     return years[(years >= pyear_start) & (years <= pyear_end)]
 
 
@@ -103,11 +164,11 @@ def select_common_coords(
         [years_in_range(c, pyear_start, pyear_end) for c in components]
     )
     components = [with_global_location(c) for c in components]
-    locations = common_values([c.ds["locations"].values for c in components])
+    locations = common_values([c.ds["location"].values for c in components])
     return [
         ComponentFile(
             path=c.path,
-            ds=normalize_slc_dim_order(c.ds.sel(years=years, locations=locations)),
+            ds=normalize_slc_dim_order(c.ds.sel(year=years, location=locations)),
         )
         for c in components
     ]
@@ -146,7 +207,7 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
     """
     Prepares the combined projections dataset for totaling.
 
-    Casts 'lat' and 'lon' to float32 and keeps them along 'locations' only,
+    Casts 'lat' and 'lon' to float32 and keeps them along 'location' only,
     taking their values from the first file. Records the input paths in the
     'source' attribute, and puts 'sea_level_change' in canonical dimension order.
 
@@ -156,12 +217,12 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
         Combined projections dataset, as returned by `combine_components`. It must
         have a 'file' dimension, a 'sea_level_change' variable with the
         dimensions in CANONICAL_COORD_ORDER, and 'lat' and 'lon' variables along
-        'file' and 'locations'.
+        'file' and 'location'.
 
     Returns
     -------
     xr.Dataset
-        Dataset with 'lat' and 'lon' along 'locations' only, a 'source'
+        Dataset with 'lat' and 'lon' along 'location' only, a 'source'
         attribute listing the input files, and 'sea_level_change' in
         canonical dimension order. 'sea_level_change' still has the 'file'
         dimension.
@@ -172,9 +233,9 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
         If 'sea_level_change' doesn't have the dimensions in
         CANONICAL_COORD_ORDER after reordering.
     """
-    # format la/lon variables (want them to exist along locations dim only, not files)
-    if "locations" not in combined_ds.coords:
-        combined_ds = combined_ds.set_coords("locations")
+    # format la/lon variables (want them to exist along location dim only, not files)
+    if "location" not in combined_ds.coords:
+        combined_ds = combined_ds.set_coords("location")
     combined_ds = combined_ds.set_coords(["lat", "lon"])
     coord_ls = ["lat", "lon"]
     for coord in coord_ls:
@@ -185,7 +246,7 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
     lat_keep = combined_ds.lat.isel(file=0)
     lon_keep = combined_ds.lon.isel(file=0)
     combined_ds = combined_ds.assign_coords(
-        lat=("locations", lat_keep.values), lon=("locations", lon_keep.values)
+        lat=("location", lat_keep.values), lon=("location", lon_keep.values)
     )
     combined_ds = combined_ds.reset_coords(["lat", "lon"])
 

@@ -82,6 +82,6 @@ def test_cli_exits_with_every_error_and_writes_nothing(tmp_path):
 
     assert result.exit_code == 1
     assert "2 error(s)" in result.output
-    assert "'samples' differs" in result.output
+    assert "'sample' differs" in result.output
     assert "different values of 'scenario'" in result.output
     assert not outpath.exists()

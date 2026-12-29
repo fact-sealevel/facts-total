@@ -3,10 +3,13 @@ import xarray as xr
 
 from facts_total.core import (
     CANONICAL_COORD_ORDER,
+    LEGACY_TO_INTERNAL_NAMES,
     combine_components,
     format_projections,
     normalize_slc_dim_order,
     select_common_coords,
+    to_internal_names,
+    to_legacy_layout,
     total_projections,
 )
 
@@ -26,14 +29,14 @@ def total(components, pyear_start=2020, pyear_end=2160):
 def make_dataset(dim_order):
     """Helper function to create minimal dataset"""
 
-    sizes = {"samples": 100, "years": 15, "locations": 1}
+    sizes = {"sample": 100, "year": 15, "location": 1}
     shape = [sizes[d] for d in dim_order]
     return xr.Dataset(
         {"sea_level_change": xr.DataArray(np.ones(shape), dims=dim_order)},
         coords={
-            "samples": np.arange(100),
-            "years": np.arange(2020, 2161, 10),
-            "locations": np.array([12]),
+            "sample": np.arange(100),
+            "year": np.arange(2020, 2161, 10),
+            "location": np.array([12]),
         },
     )
 
@@ -42,46 +45,74 @@ def make_projections_dataset(dim_order, n_files=2):
     """Helper function to create a minimal dataset resembling the combined
     output of get_projections, suitable as input to format_projections"""
 
-    sizes = {"samples": 100, "years": 15, "locations": 1, "file": n_files}
+    sizes = {"sample": 100, "year": 15, "location": 1, "file": n_files}
     shape = [sizes[d] for d in dim_order]
     # Every file has the same lat/lon, as real inputs must (get_projections
     # checks this for local files).
-    lat_values = np.tile(np.arange(sizes["locations"], dtype=float), (n_files, 1))
+    lat_values = np.tile(np.arange(sizes["location"], dtype=float), (n_files, 1))
     lon_values = lat_values + 100
     return xr.Dataset(
         {
             "sea_level_change": xr.DataArray(np.ones(shape), dims=dim_order),
-            "lat": xr.DataArray(lat_values, dims=("file", "locations")),
-            "lon": xr.DataArray(lon_values, dims=("file", "locations")),
+            "lat": xr.DataArray(lat_values, dims=("file", "location")),
+            "lon": xr.DataArray(lon_values, dims=("file", "location")),
         },
         coords={
-            "samples": np.arange(sizes["samples"]),
-            "years": np.arange(2020, 2161, 10),
-            "locations": np.array([12]),
+            "sample": np.arange(sizes["sample"]),
+            "year": np.arange(2020, 2161, 10),
+            "location": np.array([12]),
             "file": [f"file{i}.nc" for i in range(n_files)],
         },
     )
 
 
 def test_normalize_dim_order_nonstandard():
-    ds = make_dataset(("years", "locations", "samples"))
+    ds = make_dataset(("year", "location", "sample"))
     # Copy before the call: normalize_slc_dim_order changes ds in place.
-    expected = ds["sea_level_change"].transpose("samples", "years", "locations").copy()
+    expected = ds["sea_level_change"].transpose("sample", "year", "location").copy()
 
     result = normalize_slc_dim_order(ds)
 
-    assert result["sea_level_change"].dims == ("samples", "years", "locations")
+    assert result["sea_level_change"].dims == ("sample", "year", "location")
     np.testing.assert_array_equal(result["sea_level_change"].values, expected.values)
 
 
 def test_normalize_dim_order_already_canonical():
-    ds = make_dataset(("samples", "years", "locations"))
+    ds = make_dataset(("sample", "year", "location"))
     result = normalize_slc_dim_order(ds)
+    assert result["sea_level_change"].dims == ("sample", "year", "location")
+
+
+def test_to_internal_names_renames_legacy_dimensions():
+    ds = make_dataset(("sample", "year", "location")).rename(
+        {v: k for k, v in LEGACY_TO_INTERNAL_NAMES.items()}
+    )
+
+    result = to_internal_names(ds)
+
+    assert result["sea_level_change"].dims == CANONICAL_COORD_ORDER
+    assert set(result.coords) == set(CANONICAL_COORD_ORDER)
+
+
+def test_to_internal_names_leaves_internal_names_unchanged():
+    ds = make_dataset(("sample", "year", "location"))
+
+    result = to_internal_names(ds)
+
+    assert result["sea_level_change"].dims == CANONICAL_COORD_ORDER
+
+
+def test_to_legacy_layout_renames_to_legacy_dimensions():
+    ds = make_dataset(("sample", "year", "location"))
+
+    result = to_legacy_layout(ds)
+
     assert result["sea_level_change"].dims == ("samples", "years", "locations")
+    assert set(result.coords) == {"samples", "years", "locations"}
 
 
 def test_format_projections_returns_ds_with_correct_dim_order():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
+    ds = make_projections_dataset(("file", "year", "sample", "location"))
     result = format_projections(ds)
     dims = tuple(
         d for d in result["sea_level_change"].dims if d in CANONICAL_COORD_ORDER
@@ -90,29 +121,29 @@ def test_format_projections_returns_ds_with_correct_dim_order():
 
 
 def test_format_projections_detaches_lat_lon_from_file_dim():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
+    ds = make_projections_dataset(("file", "year", "sample", "location"))
     result = format_projections(ds)
-    assert result["lat"].dims == ("locations",)
-    assert result["lon"].dims == ("locations",)
+    assert result["lat"].dims == ("location",)
+    assert result["lon"].dims == ("location",)
     np.testing.assert_array_equal(result["lat"].values, ds["lat"].isel(file=0).values)
     np.testing.assert_array_equal(result["lon"].values, ds["lon"].isel(file=0).values)
 
 
 def test_format_projections_casts_lat_lon_to_float32():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
+    ds = make_projections_dataset(("file", "year", "sample", "location"))
     result = format_projections(ds)
     assert result["lat"].dtype == np.float32
     assert result["lon"].dtype == np.float32
 
 
 def test_format_projections_sets_source_attr_with_filenames():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
+    ds = make_projections_dataset(("file", "year", "sample", "location"))
     result = format_projections(ds)
     assert "file0.nc,file1.nc" in result.attrs["source"]
 
 
 def test_total_projections_sums_over_file_dim():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
+    ds = make_projections_dataset(("file", "year", "sample", "location"))
     formatted = format_projections(ds)
     result = total_projections(formatted, workflow_name="test_workflow")
 
@@ -122,7 +153,7 @@ def test_total_projections_sums_over_file_dim():
 
 
 def test_total_projections_sets_sea_level_change_attrs():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
+    ds = make_projections_dataset(("file", "year", "sample", "location"))
     formatted = format_projections(ds)
     result = total_projections(formatted, workflow_name="my_workflow")
 
@@ -133,7 +164,7 @@ def test_total_projections_sets_sea_level_change_attrs():
 
 
 def test_total_projections_preserves_top_level_attrs():
-    ds = make_projections_dataset(("file", "years", "samples", "locations"))
+    ds = make_projections_dataset(("file", "year", "sample", "location"))
     formatted = format_projections(ds)
     result = total_projections(formatted, workflow_name="my_workflow")
 
@@ -154,12 +185,12 @@ def test_combine_components_combines_along_file_dim():
 
 def test_select_subsets_to_pyear_range():
     [component] = select([make_component(years=list(range(2010, 2171, 10)))])
-    assert component.ds["years"].values.tolist() == YEARS
+    assert component.ds["year"].values.tolist() == YEARS
 
 
 def test_select_keeps_uneven_years_in_range():
     [component] = select([make_component(years=[2020, 2030, 2050])], pyear_end=2050)
-    assert component.ds["years"].values.tolist() == [2020, 2030, 2050]
+    assert component.ds["year"].values.tolist() == [2020, 2030, 2050]
 
 
 def test_select_normalizes_dim_order():
@@ -174,7 +205,7 @@ def test_select_keeps_common_years_when_year_steps_differ():
     ]
 
     for component in select(components):
-        assert component.ds["years"].values.tolist() == YEARS
+        assert component.ds["year"].values.tolist() == YEARS
 
 
 # --- Totals -------------------------------------------------------------------
@@ -203,7 +234,7 @@ def test_total_covers_only_common_years():
 
     result = total(components)
 
-    assert result["years"].values.tolist() == YEARS[:-1]
+    assert result["year"].values.tolist() == YEARS[:-1]
     np.testing.assert_array_equal(result["sea_level_change"].values, 2.0)
 
 
@@ -215,7 +246,7 @@ def test_total_covers_only_common_locations():
 
     result = total(components)
 
-    assert result["locations"].values.tolist() == [1]
+    assert result["location"].values.tolist() == [1]
     np.testing.assert_array_equal(result["lat"].values, [10.0])
     np.testing.assert_array_equal(result["sea_level_change"].values, 2.0)
 
@@ -241,7 +272,7 @@ def test_global_files_using_minus_one_and_inf_total_together():
 
     result = total(components)
 
-    assert result["locations"].values.tolist() == [-1]
+    assert result["location"].values.tolist() == [-1]
     np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
 
 
