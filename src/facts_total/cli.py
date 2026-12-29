@@ -1,11 +1,36 @@
+from typing import List
+
 import click
+from facts_total.checks import Finding, errors, warnings
 from facts_total.service import (
-    run_facts_total,
+    load_and_check,
+    total_and_write,
 )
 import logging
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
+
+
+def report_findings(findings: List[Finding]) -> None:
+    """
+    Logs each warning, then stops with every error, if there are any.
+
+    Raises
+    ------
+    click.ClickException
+        Listing every error. Click prints the message without a traceback and
+        exits with code 1.
+    """
+    for found in warnings(findings):
+        logger.warning("\n ⚠️ ⚠️ Warning ⚠️ ⚠️: \n%s", found.message)
+
+    found_errors = errors(findings)
+    if found_errors:
+        raise click.ClickException(
+            f"facts-total can't total these files ({len(found_errors)} "
+            "error(s)):\n" + "\n".join(f"- {f.message}" for f in found_errors)
+        )
 
 
 @click.command()
@@ -50,11 +75,18 @@ logging.basicConfig(level=logging.INFO)
 def main(name, item, output_path, pyear_start, pyear_end, pyear_step):
     click.echo("Hello from FACTS totaling (testing)!")
 
-    run_facts_total(
-        name=name,
-        item=item,
-        output_path=output_path,
+    components, findings = load_and_check(
+        paths=item,
         pyear_start=pyear_start,
         pyear_end=pyear_end,
         pyear_step=pyear_step,
+    )
+    report_findings(findings)
+
+    total_and_write(
+        components,
+        name=name,
+        pyear_start=pyear_start,
+        pyear_end=pyear_end,
+        output_path=output_path,
     )
