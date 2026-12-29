@@ -1,7 +1,7 @@
 import numpy as np
 import xarray as xr
 
-from facts_total.io import write_totaled_projections
+from facts_total.io import read_component, write_totaled_projections
 
 
 def make_totaled_dataset():
@@ -82,3 +82,16 @@ def test_write_totaled_projections_preserves_attrs(tmp_path):
             reread_ds["sea_level_change"].attrs["units"]
             == totaled_ds["sea_level_change"].attrs["units"]
         )
+
+
+def test_read_component_reads_without_checking_or_reordering(tmp_path):
+    # Checks live in facts_total.checks, so read_component accepts any layout.
+    path = tmp_path / "file1.nc"
+    xr.Dataset({"sea_level_change": (("years", "samples"), np.ones((2, 3)))}).to_netcdf(
+        path
+    )
+
+    component = read_component(str(path))
+
+    assert component.path == str(path)
+    assert component.ds["sea_level_change"].dims == ("years", "samples")
