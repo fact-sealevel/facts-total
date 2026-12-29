@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 from typing import List, Optional
 import xarray as xr
@@ -44,7 +45,6 @@ def normalize_slc_dim_order(ds: xr.Dataset) -> xr.Dataset:
     return ds
 
 
-# this dataclass
 @dataclass
 class ComponentFile:
     """One input file after it has been read and subsetted to the pyear range."""
@@ -225,9 +225,11 @@ def get_projections(
         If a file can't be read as a component, or the files don't match.
     """
     # Create a list of ComponentFile objects by reading each path and
-    # subsetting to the provided pyear range
+    # subsetting to the provided pyear range. Paths are made absolute, as
+    # open_mfdataset did in 0.2.1, so the 'file' coordinate and the 'source'
+    # attribute record the same paths however the files were passed.
     components = [
-        read_component(str(path), pyear_start, pyear_end, pyear_step)
+        read_component(os.path.abspath(str(path)), pyear_start, pyear_end, pyear_step)
         for path in paths_list
     ]
     # check that component files can be validly totaled (ie. same baseyear, scenario, lat/lon if applicable, and not mixing global and local files)

@@ -407,3 +407,13 @@ def test_total_of_matching_files_is_correct(tmp_path):
     assert result["sea_level_change"].dims == CANONICAL_COORD_ORDER
     np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
     np.testing.assert_array_equal(result["lat"].values, [10.0, 20.0])
+
+
+def test_get_projections_records_absolute_paths(tmp_path, monkeypatch):
+    # 0.2.1 recorded absolute paths, because open_mfdataset made them absolute.
+    write_component_dataset(tmp_path / "file1.nc", YEARS)
+    monkeypatch.chdir(tmp_path)
+
+    result = get(["file1.nc"])
+
+    assert result["file"].values.tolist() == [str(tmp_path / "file1.nc")]
