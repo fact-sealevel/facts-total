@@ -1,19 +1,35 @@
+import pytest
 import numpy as np
 import xarray as xr
 
 from facts_total.core import (
-    CANONICAL_COORD_ORDER,
+    GMSL_DIMS,
+    RSL_DIMS,
     LEGACY_TO_INTERNAL_NAMES,
     combine_components,
     format_projections,
     normalize_slc_dim_order,
+    input_layout,
     select_common_coords,
+    to_internal_layout,
     to_internal_names,
     to_legacy_layout,
     total_projections,
 )
 
-from helpers import YEARS, make_component
+from facts_total.io import ComponentFile
+from facts_total.service import load_and_check, total_and_write
+
+from helpers import (
+    LAYOUTS,
+    YEARS,
+    make_component,
+    make_component_dataset,
+    make_new_gmsl_dataset,
+    write_component_dataset,
+    write_layout,
+    write_new_gmsl_dataset,
+)
 
 
 def select(components, pyear_start=2020, pyear_end=2160):
@@ -90,8 +106,8 @@ def test_to_internal_names_renames_legacy_dimensions():
 
     result = to_internal_names(ds)
 
-    assert result["sea_level_change"].dims == CANONICAL_COORD_ORDER
-    assert set(result.coords) == set(CANONICAL_COORD_ORDER)
+    assert result["sea_level_change"].dims == RSL_DIMS
+    assert set(result.coords) == set(RSL_DIMS)
 
 
 def test_to_internal_names_leaves_internal_names_unchanged():
@@ -99,7 +115,7 @@ def test_to_internal_names_leaves_internal_names_unchanged():
 
     result = to_internal_names(ds)
 
-    assert result["sea_level_change"].dims == CANONICAL_COORD_ORDER
+    assert result["sea_level_change"].dims == RSL_DIMS
 
 
 def test_to_legacy_layout_renames_to_legacy_dimensions():
@@ -114,10 +130,8 @@ def test_to_legacy_layout_renames_to_legacy_dimensions():
 def test_format_projections_returns_ds_with_correct_dim_order():
     ds = make_projections_dataset(("file", "year", "sample", "location"))
     result = format_projections(ds)
-    dims = tuple(
-        d for d in result["sea_level_change"].dims if d in CANONICAL_COORD_ORDER
-    )
-    assert dims == CANONICAL_COORD_ORDER
+    dims = tuple(d for d in result["sea_level_change"].dims if d in RSL_DIMS)
+    assert dims == RSL_DIMS
 
 
 def test_format_projections_detaches_lat_lon_from_file_dim():
@@ -195,7 +209,7 @@ def test_select_keeps_uneven_years_in_range():
 
 def test_select_normalizes_dim_order():
     [component] = select([make_component(dim_order=("locations", "years", "samples"))])
-    assert component.ds["sea_level_change"].dims == CANONICAL_COORD_ORDER
+    assert component.ds["sea_level_change"].dims == RSL_DIMS
 
 
 def test_select_keeps_common_years_when_year_steps_differ():
@@ -220,7 +234,7 @@ def test_total_of_matching_files_is_correct():
 
     result = total(components)
 
-    assert result["sea_level_change"].dims == CANONICAL_COORD_ORDER
+    assert result["sea_level_change"].dims == RSL_DIMS
     np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
     np.testing.assert_array_equal(result["lat"].values, [10.0, 20.0])
 
@@ -270,9 +284,9 @@ def test_global_files_using_minus_one_and_inf_total_together():
         make_component("b.nc", locations=(np.inf,), value=2.5, **kwargs),
     ]
 
-    result = total(components)
+    result = to_legacy_layout(total(components))
 
-    assert result["location"].values.tolist() == [-1]
+    assert result["locations"].values.tolist() == [-1]
     np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
 
 
@@ -284,3 +298,182 @@ def test_global_files_with_different_lat_are_combined():
     ]
 
     assert combine_components(select(components)).sizes["file"] == 2
+
+
+# --- New layouts ---------------------------------------------------------------
+
+
+def total_files(paths, tmp_path):
+    """Runs the service on files and returns the written total."""
+    outpath = tmp_path / "total.nc"
+    components, findings = load_and_check(
+        [str(p) for p in paths], pyear_start=2020, pyear_end=2160, pyear_step=10
+    )
+    assert not [f for f in findings if f.level.value == "error"], findings
+    total_and_write(
+        components,
+        name="wf",
+        pyear_start=2020,
+        pyear_end=2160,
+        output_path=str(outpath),
+    )
+    with xr.open_dataset(outpath) as ds:
+        return ds.load()
+
+
+@pytest.mark.parametrize("reverse_dims", [False, True])
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_each_layout_gives_expected_total_in_any_dim_order(
+    tmp_path, layout, reverse_dims
+):
+    """Spec I1, O5: every accepted layout is read, whatever its dimension order."""
+    path1 = write_layout(tmp_path / "file1.nc", layout, 1.0, reverse_dims)
+    path2 = write_layout(tmp_path / "file2.nc", layout, 2.5, reverse_dims)
+
+    result = total_files([path1, path2], tmp_path)
+
+    assert result["sea_level_change"].dims == ("samples", "years", "locations")
+    np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
+
+
+def test_new_gmsl_files_without_lat_lon_or_location_are_totaled(tmp_path):
+    """Spec I1: new GMSL files need no lat, lon or location dimension."""
+    path1 = write_new_gmsl_dataset(
+        tmp_path / "glaciers.nc", regions={"rgi01": 1.0, "rgi02": 2.0}
+    )
+    path2 = write_new_gmsl_dataset(
+        tmp_path / "lws.nc", regions={"global": 0.5}, budget_term="landwaterstorage"
+    )
+
+    result = total_files([path1, path2], tmp_path)
+
+    np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
+    assert result["locations"].values.tolist() == [-1]
+
+
+@pytest.mark.parametrize(
+    "layout, expected",
+    [
+        ("new_gmsl", "new_gmsl"),
+        ("legacy_gmsl", "legacy_gmsl"),
+        ("new_rsl", "rsl"),
+        ("legacy_rsl", "rsl"),
+    ],
+)
+def test_input_layout_names_each_layout(tmp_path, layout, expected):
+    path = write_layout(tmp_path / "file.nc", layout, 1.0)
+
+    with xr.open_dataset(path) as ds:
+        assert input_layout(to_internal_names(ds)) == expected
+
+
+def test_input_layout_treats_inf_location_as_legacy_gmsl():
+    ds = make_component_dataset(locations=(np.inf,))
+    assert input_layout(to_internal_names(ds)) == "legacy_gmsl"
+
+
+@pytest.mark.parametrize("layout", ["new_gmsl", "legacy_gmsl"])
+def test_to_internal_layout_gives_gmsl_no_location_information(tmp_path, layout):
+    """Spec I1, I6: GMSL files have no location, lat or lon after reading."""
+    path = write_layout(tmp_path / "file.nc", layout, 1.0)
+
+    with xr.open_dataset(path) as ds:
+        result = to_internal_layout(ComponentFile(str(path), to_internal_names(ds)))
+
+    assert result.ds["sea_level_change"].dims == GMSL_DIMS
+    assert "location" not in result.ds.dims
+    assert "lat" not in result.ds and "lon" not in result.ds
+    assert result.ds["sea_level_change"].dtype == np.float64
+
+
+def test_to_internal_layout_records_budget_term_pairs():
+    ds = make_new_gmsl_dataset(regions={"rgi01": 1.0, "rgi02": 2.0})
+
+    result = to_internal_layout(ComponentFile("file.nc", ds))
+
+    assert result.budget_terms == (("glaciers", "rgi01"), ("glaciers", "rgi02"))
+
+
+def test_to_internal_layout_keeps_units_after_summing():
+    """Spec I7: summing over source regions keeps the units attribute, so the
+    units check still sees it."""
+    ds = make_new_gmsl_dataset(regions={"a": 1.0, "b": 2.0}, units="m")
+
+    result = to_internal_layout(ComponentFile("file.nc", ds))
+
+    assert result.ds["sea_level_change"].attrs["units"] == "m"
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_gmsl_total_placeholders_dont_depend_on_inputs_or_order(tmp_path, order):
+    """Spec O3, O8: a GMSL total gets locations = [-1] and inf lat/lon, whatever
+    the inputs carry and whatever their order."""
+    paths = [
+        write_component_dataset(
+            tmp_path / "legacy.nc", locations=(-1,), lat=[0.0], lon=[0.0]
+        ),
+        write_new_gmsl_dataset(tmp_path / "new.nc"),
+    ]
+
+    result = total_files([paths[i] for i in order], tmp_path)
+
+    assert result["sea_level_change"].dims == ("samples", "years", "locations")
+    assert result["locations"].values.tolist() == [-1]
+    assert np.isinf(result["lat"].values).all()
+    assert np.isinf(result["lon"].values).all()
+
+
+def test_new_and_legacy_gmsl_with_same_data_give_equal_totals(tmp_path):
+    """Spec O5: a file's layout doesn't change the total."""
+    data = np.random.default_rng(0).normal(size=(100, len(YEARS)))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    new = write_new_gmsl_dataset(tmp_path / "a" / "f.nc", regions={"global": data})
+    legacy = write_component_dataset(
+        tmp_path / "b" / "f.nc",
+        dim_order=("samples", "years", "locations"),
+        value=data[:, :, None],
+        locations=(-1,),
+        lat=[np.inf],
+        lon=[np.inf],
+    )
+
+    new_total = total_files([new], tmp_path / "a")
+    legacy_total = total_files([legacy], tmp_path / "b")
+
+    np.testing.assert_allclose(
+        new_total["sea_level_change"].values, legacy_total["sea_level_change"].values
+    )
+
+
+def test_several_source_regions_equal_sum_of_single_region_files(tmp_path):
+    """Spec O5: a new GMSL file is summed over its source regions."""
+    rng = np.random.default_rng(1)
+    a, b = rng.normal(size=(2, 100, len(YEARS)))
+    both = to_internal_layout(
+        ComponentFile(
+            "both.nc", make_new_gmsl_dataset(regions={"rgi01": a, "rgi02": b})
+        )
+    )
+    one = to_internal_layout(
+        ComponentFile("one.nc", make_new_gmsl_dataset(regions={"rgi01": a}))
+    )
+    two = to_internal_layout(
+        ComponentFile("two.nc", make_new_gmsl_dataset(regions={"rgi02": b}))
+    )
+
+    np.testing.assert_allclose(
+        total([both])["sea_level_change"].values,
+        total([one, two])["sea_level_change"].values,
+    )
+
+
+@pytest.mark.parametrize("kind", ["gmsl", "rsl"])
+def test_new_and_legacy_layouts_total_together(tmp_path, kind):
+    """Spec I1: new and legacy files of the same kind can be totaled together."""
+    path1 = write_layout(tmp_path / "new.nc", f"new_{kind}", 1.0)
+    path2 = write_layout(tmp_path / "legacy.nc", f"legacy_{kind}", 2.5)
+
+    result = total_files([path1, path2], tmp_path)
+
+    np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)

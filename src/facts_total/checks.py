@@ -15,10 +15,10 @@ from typing import Callable, Dict, List, Tuple
 import numpy as np
 
 from facts_total.core import (
-    CANONICAL_COORD_ORDER,
+    ACCEPTED_LAYOUTS,
     common_values,
+    input_layout,
     is_global,
-    with_global_location,
     years_in_range,
 )
 from facts_total.io import ComponentFile
@@ -43,7 +43,8 @@ class Level(Enum):
 # selection for samples: making "samples-match" a warning would sum different
 # samples, which is statistically invalid.
 POLICY: Dict[str, Level] = {
-    # Structural: the other rules can't run unless this passes.
+    # Checked before conversion, by check_input_layouts: the other rules can't
+    # run unless it passes.
     "dataset-layout": Level.ERROR,
     # Each file.
     "pyear-range": Level.WARNING,
@@ -101,8 +102,7 @@ def _describe_each(values: Dict[str, np.ndarray]) -> str:
 class CheckContext:
     """
     The inputs to the rules, and values several rules need. The derived values
-    are computed when first used, so the structural rule can run before
-    anything reads 'year'.
+    are computed when first used.
     """
 
     def __init__(
@@ -131,14 +131,15 @@ class CheckContext:
 
     @cached_property
     def locations(self) -> Dict[str, np.ndarray]:
-        """Each file's locations, with -1 for every global file."""
+        """Each RSL (local) file's locations. GMSL files have none."""
         return {
-            c.path: with_global_location(c).ds["location"].values
-            for c in self.components
+            c.path: c.ds["location"].values for c in self.components if not is_global(c)
         }
 
     @cached_property
     def common_locations(self) -> np.ndarray:
+        if not self.locations:
+            return np.array([])
         return common_values(list(self.locations.values()))
 
     @cached_property
@@ -153,32 +154,31 @@ class CheckContext:
 Rule = Callable[[CheckContext], List[Finding]]
 
 
-# --- Structural rule ----------------------------------------------------------
+# --- Layout (before conversion) ----------------------------------------------
 
 
-def check_dataset_layout(ctx: CheckContext) -> List[Finding]:
+def check_input_layouts(components: List[ComponentFile]) -> List[Finding]:
     """
-    Each file's dataset has the layout the totaling needs: 'sea_level_change'
-    is indexed by 'sample', 'year' and 'location'.
+    Each file's dataset is in an accepted layout: 'sea_level_change' has the
+    dimensions of new-layout GMSL, legacy GMSL or RSL (see
+    `facts_total.core.ACCEPTED_LAYOUTS`), in any order.
 
-    The dimensions can be in any order, and 'sea_level_change' can have other
-    dimensions too: only missing ones are reported. Every other rule reads
-    these dimensions, so `check_inputs` runs this rule first and stops if it
-    finds anything.
+    Runs on files as read (with the internal dimension names), before
+    `facts_total.core.to_internal_layout` converts them, so it isn't one of
+    the rules `check_inputs` runs. The other rules read these dimensions, so
+    the service stops if this finds anything.
     """
-    found = []
-    for c in ctx.components:
-        dims = c.ds["sea_level_change"].dims
-        if not set(CANONICAL_COORD_ORDER) <= set(dims):
-            found.append(
-                finding(
-                    "dataset-layout",
-                    f"sea_level_change in {c.path} has dimensions {dims}; "
-                    f"expected {CANONICAL_COORD_ORDER}.",
-                    c.path,
-                )
-            )
-    return found
+    return [
+        finding(
+            "dataset-layout",
+            f"sea_level_change in {c.path} has dimensions "
+            f"{c.ds['sea_level_change'].dims}, which isn't an accepted layout. "
+            f"Accepted layouts: {ACCEPTED_LAYOUTS}.",
+            c.path,
+        )
+        for c in components
+        if input_layout(c.ds) is None
+    ]
 
 
 # --- Each file ------------------------------------------------------------------
@@ -254,8 +254,8 @@ def check_global_local_mix(ctx: CheckContext) -> List[Finding]:
     return [
         finding(
             "global-local-mix",
-            "Global (location = -1 or inf) and local files can't be totaled "
-            f"together. Global: {ctx.global_paths}. Local: {ctx.local_paths}.",
+            "GMSL (global) and RSL (local) files can't be totaled together. "
+            f"GMSL: {ctx.global_paths}. RSL: {ctx.local_paths}.",
             *ctx.global_paths,
             *ctx.local_paths,
         )
@@ -320,11 +320,11 @@ def check_years_match(ctx: CheckContext) -> List[Finding]:
 
 def check_common_locations(ctx: CheckContext) -> List[Finding]:
     """
-    The files have at least one location in common. Skipped when global and
-    local files are mixed: they never share a location, and 'global-local-mix'
-    already reports that.
+    RSL files have at least one location in common. GMSL files have no
+    locations, so mixing them with RSL files doesn't trigger this: that is
+    'global-local-mix'.
     """
-    if (ctx.global_paths and ctx.local_paths) or len(ctx.common_locations) > 0:
+    if not ctx.locations or len(ctx.common_locations) > 0:
         return []
     return [
         finding(
@@ -414,10 +414,7 @@ def check_attrs_recorded(ctx: CheckContext) -> List[Finding]:
     return found
 
 
-# Run in order; check_inputs stops after the first that finds anything.
-STRUCTURAL_RULES: List[Rule] = [check_dataset_layout]
-
-# Run only if every structural rule passed; all of them run.
+# check_inputs runs every rule.
 RULES: List[Rule] = [
     check_pyear_range,
     check_year_step_matches,
@@ -442,12 +439,13 @@ def check_inputs(
 ) -> List[Finding]:
     """
     Checks that component files can be totaled together, and returns what it
-    found. Doesn't raise, log or change the files.
+    found. Doesn't raise, log or change the files. Takes files in an internal
+    layout: check their input layouts first, with `check_input_layouts`.
 
     Parameters
     ----------
     components : list of ComponentFile
-        Files as returned by `facts_total.io.read_component`.
+        Files converted by `facts_total.core.to_internal_layout`.
     pyear_start : int
         First year to total. Files are subset to it.
     pyear_end : int
@@ -458,13 +456,7 @@ def check_inputs(
     Returns
     -------
     list of Finding
-        Every finding, in rule order, each with its level from `POLICY`. If a
-        structural rule (`STRUCTURAL_RULES`) finds anything, only its findings
-        are returned, because the other rules can't run.
+        Every finding, in rule order, each with its level from `POLICY`.
     """
     ctx = CheckContext(components, pyear_start, pyear_end, pyear_step)
-    for rule in STRUCTURAL_RULES:
-        found = rule(ctx)
-        if found:
-            return found
     return [f for rule in RULES for f in rule(ctx)]

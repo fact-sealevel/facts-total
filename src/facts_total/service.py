@@ -1,11 +1,12 @@
 import os
 from typing import Iterable, List, Tuple
 
-from facts_total.checks import Finding, check_inputs
+from facts_total.checks import Finding, check_input_layouts, check_inputs
 from facts_total.core import (
     combine_components,
     format_projections,
     select_common_coords,
+    to_internal_layout,
     to_internal_names,
     to_legacy_layout,
     total_projections,
@@ -25,9 +26,14 @@ def load_and_check(
     paths: Iterable[str], pyear_start: int, pyear_end: int, pyear_step: int
 ) -> Tuple[List[ComponentFile], List[Finding]]:
     """
-    Reads the component files, renames their dimensions to the internal names
-    (see `facts_total.core.to_internal_names`) and checks that they can be
-    totaled together.
+    Reads the component files, converts them to an internal layout and checks
+    that they can be totaled together.
+
+    Each file's dimensions are renamed to the internal names
+    (`facts_total.core.to_internal_names`) and its layout is checked. If every
+    layout is accepted, the files are converted
+    (`facts_total.core.to_internal_layout`) and checked against each other;
+    otherwise only the layout findings are returned.
 
     Doesn't raise for problems with the inputs: they are returned as findings,
     and the caller decides what to do with them. Only pass the components to
@@ -50,6 +56,11 @@ def load_and_check(
     components = [
         ComponentFile(path=c.path, ds=to_internal_names(c.ds)) for c in components
     ]
+    layout_findings = check_input_layouts(components)
+    if layout_findings:
+        return components, layout_findings
+
+    components = [to_internal_layout(c) for c in components]
     findings = check_inputs(components, pyear_start, pyear_end, pyear_step)
     return components, findings
 

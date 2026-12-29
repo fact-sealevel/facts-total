@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 import xarray as xr
 import numpy as np
 import pandas as pd
@@ -13,10 +13,22 @@ class WorkflowTotalerError(Exception):
     pass
 
 
-# Dimension names used inside facts-total. Input files may use the legacy
-# plural names; load_and_check renames them on reading, and to_legacy_layout
-# renames them back just before writing.
-CANONICAL_COORD_ORDER = ("sample", "year", "location")
+# Internal layouts of 'sea_level_change'. Input files may use the legacy
+# plural names and other layouts; load_and_check converts them on reading
+# (to_internal_names, to_internal_layout), and to_legacy_layout converts the
+# total back just before writing.
+GMSL_DIMS = ("sample", "year")
+RSL_DIMS = ("sample", "year", "location")
+
+# Dimensions a new-layout GMSL file has as well as GMSL_DIMS. They are summed
+# over on reading.
+NEW_GMSL_EXTRA_DIMS = ("budget_term", "source_region")
+
+ACCEPTED_LAYOUTS = (
+    "new GMSL (sample, year, budget_term, source_region); "
+    "new RSL (sample, year, location); "
+    "legacy GMSL or RSL (samples, years, locations)"
+)
 
 # Legacy dimension name -> internal dimension name.
 LEGACY_TO_INTERNAL_NAMES = {
@@ -25,8 +37,10 @@ LEGACY_TO_INTERNAL_NAMES = {
     "locations": "location",
 }
 
-# Location written for global files. Inputs may use -1 or inf.
+# Placeholders a legacy GMSL file uses, and the GMSL total is written with:
+# a single location of -1 (inputs may also use inf), and lat and lon of inf.
 GLOBAL_LOCATION = -1
+GMSL_PLACEHOLDER_LAT_LON = np.inf
 
 
 def to_internal_names(ds: xr.Dataset) -> xr.Dataset:
@@ -57,6 +71,8 @@ def to_legacy_layout(ds: xr.Dataset) -> xr.Dataset:
     """
     Converts a totaled dataset to the layout facts-total writes: renames
     'sample', 'year' and 'location' back to 'samples', 'years' and 'locations'.
+    A GMSL total, which has no location, gets the legacy GMSL placeholders: a
+    single location of -1, and lat and lon of inf.
 
     This is the only place that knows the output layout, so a change to the
     output (release 2) only changes this function.
@@ -71,6 +87,12 @@ def to_legacy_layout(ds: xr.Dataset) -> xr.Dataset:
     xr.Dataset
         Dataset using the legacy dimension names.
     """
+    if "location" not in ds["sea_level_change"].dims:
+        ds = ds.expand_dims(location=[GLOBAL_LOCATION])
+        ds["sea_level_change"] = ds["sea_level_change"].transpose(*RSL_DIMS)
+        placeholder = np.array([GMSL_PLACEHOLDER_LAT_LON], dtype="float32")
+        ds["lat"] = ("location", placeholder)
+        ds["lon"] = ("location", placeholder.copy())
     return ds.rename(
         {
             v: k
@@ -82,8 +104,8 @@ def to_legacy_layout(ds: xr.Dataset) -> xr.Dataset:
 
 def normalize_slc_dim_order(ds: xr.Dataset) -> xr.Dataset:
     """
-    Transposes the 'sea_level_change' variable of a dataset to match
-    CANONICAL_COORD_ORDER, if its dimensions match that order's dimensions.
+    Transposes the 'sea_level_change' variable of a dataset to the internal
+    dimension order: GMSL_DIMS, or RSL_DIMS if it has a location.
 
     Parameters
     ----------
@@ -98,24 +120,82 @@ def normalize_slc_dim_order(ds: xr.Dataset) -> xr.Dataset:
     """
 
     ds["sea_level_change"] = ds["sea_level_change"].transpose(
-        ..., *CANONICAL_COORD_ORDER, missing_dims="ignore"
+        ..., *RSL_DIMS, missing_dims="ignore"
     )
     return ds
 
 
+def input_layout(ds: xr.Dataset) -> Optional[str]:
+    """
+    Names the layout of 'sea_level_change' in a dataset that uses the internal
+    dimension names: "new_gmsl", "legacy_gmsl" or "rsl" (new or legacy), or
+    None if it isn't an accepted layout. Dimension order doesn't matter.
+    """
+    dims = set(ds["sea_level_change"].dims)
+    if dims == set(GMSL_DIMS + NEW_GMSL_EXTRA_DIMS):
+        return "new_gmsl"
+    if dims == set(RSL_DIMS):
+        locations = ds["location"].values
+        if len(locations) == 1 and locations[0] in (GLOBAL_LOCATION, np.inf):
+            return "legacy_gmsl"
+        return "rsl"
+    return None
+
+
+def to_internal_layout(component: ComponentFile) -> ComponentFile:
+    """
+    Converts a component file that uses the internal dimension names to an
+    internal layout:
+
+    - A new-layout GMSL file is summed over 'budget_term' and 'source_region'
+      to (sample, year). Its (budget_term, source_region) pairs are kept in
+      `ComponentFile.budget_terms`.
+    - A legacy GMSL file loses its placeholder location, lat and lon, to
+      (sample, year).
+    - An RSL file keeps its layout, (sample, year, location).
+
+    'sea_level_change' is cast to float64 and put in the internal dimension
+    order. Check the layout first, with `facts_total.checks.check_input_layouts`.
+
+    Raises
+    ------
+    WorkflowTotalerError
+        If 'sea_level_change' isn't in an accepted layout.
+    """
+    ds = component.ds
+    layout = input_layout(ds)
+    pairs: tuple = ()
+
+    if layout == "new_gmsl":
+        pairs = tuple(
+            (str(term), str(region))
+            for term in ds["budget_term"].values
+            for region in ds["source_region"].values
+        )
+        # skipna=False: NaN within one module's output isn't deliberate.
+        slc = ds["sea_level_change"].sum(
+            dim=list(NEW_GMSL_EXTRA_DIMS), skipna=False, keep_attrs=True
+        )
+        ds = ds.drop_dims(list(NEW_GMSL_EXTRA_DIMS)).assign(sea_level_change=slc)
+        ds = ds.drop_vars(["lat", "lon"], errors="ignore")
+    elif layout == "legacy_gmsl":
+        ds = ds.isel(location=0, drop=True)
+        ds = ds.drop_vars(["lat", "lon"], errors="ignore")
+    elif layout is None:
+        raise WorkflowTotalerError(
+            f"sea_level_change in {component.path} has dimensions "
+            f"{ds['sea_level_change'].dims}, which isn't an accepted layout. "
+            f"Accepted layouts: {ACCEPTED_LAYOUTS}."
+        )
+
+    order = RSL_DIMS if "location" in ds["sea_level_change"].dims else GMSL_DIMS
+    ds["sea_level_change"] = ds["sea_level_change"].astype("float64").transpose(*order)
+    return ComponentFile(path=component.path, ds=ds, budget_terms=pairs)
+
+
 def is_global(component: ComponentFile) -> bool:
-    """A file is global if its only location is the placeholder -1 or inf."""
-    locations = component.ds["location"].values
-    return len(locations) == 1 and (locations[0] == -1 or locations[0] == np.inf)
-
-
-def with_global_location(component: ComponentFile) -> ComponentFile:
-    """Gives a global file the location -1, whichever placeholder it uses, so
-    that global files using -1 and inf line up."""
-    if not is_global(component):
-        return component
-    ds = component.ds.assign_coords(location=[GLOBAL_LOCATION])
-    return ComponentFile(path=component.path, ds=ds)
+    """A file in an internal layout is GMSL (global) if it has no location."""
+    return "location" not in component.ds["sea_level_change"].dims
 
 
 def years_in_range(
@@ -155,20 +235,26 @@ def select_common_coords(
     components: List[ComponentFile], pyear_start: int, pyear_end: int
 ) -> List[ComponentFile]:
     """
-    Subsets each file to the pyear range, and to the years and locations that
-    every file has, so that the files line up exactly, and puts
-    'sea_level_change' in canonical dimension order. Call
-    `facts_total.checks.check_inputs` first: it reports anything this drops.
+    Subsets each file to the pyear range, and to the years and (RSL files)
+    locations that every file has, so that the files line up exactly, and puts
+    'sea_level_change' in the internal dimension order. Takes files in an
+    internal layout. Call `facts_total.checks.check_inputs` first: it reports
+    anything this drops.
     """
-    years = common_values(
-        [years_in_range(c, pyear_start, pyear_end) for c in components]
-    )
-    components = [with_global_location(c) for c in components]
-    locations = common_values([c.ds["location"].values for c in components])
+    selection = {
+        "year": common_values(
+            [years_in_range(c, pyear_start, pyear_end) for c in components]
+        )
+    }
+    if not any(is_global(c) for c in components):
+        selection["location"] = common_values(
+            [c.ds["location"].values for c in components]
+        )
     return [
         ComponentFile(
             path=c.path,
-            ds=normalize_slc_dim_order(c.ds.sel(year=years, location=locations)),
+            ds=normalize_slc_dim_order(c.ds.sel(selection)),
+            budget_terms=c.budget_terms,
         )
         for c in components
     ]
@@ -207,48 +293,51 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
     """
     Prepares the combined projections dataset for totaling.
 
-    Casts 'lat' and 'lon' to float32 and keeps them along 'location' only,
-    taking their values from the first file. Records the input paths in the
-    'source' attribute, and puts 'sea_level_change' in canonical dimension order.
+    For an RSL total, casts 'lat' and 'lon' to float32 and keeps them along
+    'location' only, taking their values from the first file. Records the
+    input paths in the 'source' attribute, and puts 'sea_level_change' in the
+    internal dimension order.
 
     Parameters
     ----------
     combined_ds : xr.Dataset
         Combined projections dataset, as returned by `combine_components`. It must
-        have a 'file' dimension, a 'sea_level_change' variable with the
-        dimensions in CANONICAL_COORD_ORDER, and 'lat' and 'lon' variables along
-        'file' and 'location'.
+        have a 'file' dimension and a 'sea_level_change' variable with the
+        dimensions in GMSL_DIMS or RSL_DIMS. An RSL dataset must also have 'lat'
+        and 'lon' variables along 'file' and 'location'.
 
     Returns
     -------
     xr.Dataset
-        Dataset with 'lat' and 'lon' along 'location' only, a 'source'
-        attribute listing the input files, and 'sea_level_change' in
-        canonical dimension order. 'sea_level_change' still has the 'file'
+        Dataset with (RSL) 'lat' and 'lon' along 'location' only, a 'source'
+        attribute listing the input files, and 'sea_level_change' in the
+        internal dimension order. 'sea_level_change' still has the 'file'
         dimension.
 
     Raises
     ------
     WorkflowTotalerError
-        If 'sea_level_change' doesn't have the dimensions in
-        CANONICAL_COORD_ORDER after reordering.
+        If 'sea_level_change' doesn't have the dimensions in GMSL_DIMS or
+        RSL_DIMS after reordering.
     """
-    # format la/lon variables (want them to exist along location dim only, not files)
-    if "location" not in combined_ds.coords:
-        combined_ds = combined_ds.set_coords("location")
-    combined_ds = combined_ds.set_coords(["lat", "lon"])
-    coord_ls = ["lat", "lon"]
-    for coord in coord_ls:
-        combined_ds[coord] = combined_ds[coord].astype("float32")
-        combined_ds[coord].load()
+    # format la/lon variables (want them to exist along location dim only, not
+    # files). GMSL totals have no location, lat or lon.
+    if "location" in combined_ds["sea_level_change"].dims:
+        if "location" not in combined_ds.coords:
+            combined_ds = combined_ds.set_coords("location")
+        combined_ds = combined_ds.set_coords(["lat", "lon"])
+        coord_ls = ["lat", "lon"]
+        for coord in coord_ls:
+            combined_ds[coord] = combined_ds[coord].astype("float32")
+            combined_ds[coord].load()
 
-    # detach lat lon from file dim
-    lat_keep = combined_ds.lat.isel(file=0)
-    lon_keep = combined_ds.lon.isel(file=0)
-    combined_ds = combined_ds.assign_coords(
-        lat=("location", lat_keep.values), lon=("location", lon_keep.values)
-    )
-    combined_ds = combined_ds.reset_coords(["lat", "lon"])
+        # detach lat lon from file dim
+        lat_keep = combined_ds.lat.isel(file=0)
+        lon_keep = combined_ds.lon.isel(file=0)
+        combined_ds = combined_ds.assign_coords(
+            lat=("location", lat_keep.values), lon=("location", lon_keep.values)
+        )
+        combined_ds = combined_ds.reset_coords(["lat", "lon"])
 
     # Format filename data to track cubes included in total
     # this is a hacky (temp) replacement for how its handled in facts1 using
@@ -267,13 +356,11 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
     combined_ds = normalize_slc_dim_order(combined_ds)
 
     # check that order is correct
-    dim_order = tuple(
-        d for d in combined_ds["sea_level_change"].dims if d in CANONICAL_COORD_ORDER
-    )
-    if dim_order != CANONICAL_COORD_ORDER:
+    dim_order = tuple(d for d in combined_ds["sea_level_change"].dims if d != "file")
+    if dim_order not in (GMSL_DIMS, RSL_DIMS):
         raise WorkflowTotalerError(
             f"Received ds with dims in following order: {dim_order}, expected "
-            f"{CANONICAL_COORD_ORDER}"
+            f"{GMSL_DIMS} or {RSL_DIMS}"
         )
     return combined_ds
 

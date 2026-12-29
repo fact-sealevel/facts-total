@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Tuple
 
 import xarray as xr
 import logging
@@ -8,10 +9,13 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class ComponentFile:
-    """One input file, as read."""
+    """One input file."""
 
     path: str
     ds: xr.Dataset
+    # (budget_term, source_region) pairs of a new-layout GMSL file, recorded
+    # by facts_total.core.to_internal_layout before it sums them away.
+    budget_terms: Tuple[Tuple[str, str], ...] = ()
 
 
 def read_component(path: str) -> ComponentFile:

@@ -8,7 +8,7 @@ from facts_total.service import (
 )
 from hypothesis import given, strategies as st
 
-from helpers import YEARS, write_component_dataset
+from helpers import YEARS, write_component_dataset, write_layout
 
 tuples_of_str = st.lists(
     st.text(alphabet=st.characters(whitelist_categories=("L", "N")), min_size=1),
@@ -79,3 +79,34 @@ def test_load_and_check_then_total_and_write_writes_total(tmp_path):
         assert slc.attrs["workflow_name"] == "my_workflow"
         assert str(path1) in total.attrs["source"]
         assert str(path2) in total.attrs["source"]
+
+
+def test_load_and_check_flags_new_gmsl_with_new_rsl(tmp_path):
+    """Spec I5: GMSL and RSL files can't be totaled together."""
+    path1 = write_layout(tmp_path / "gmsl.nc", "new_gmsl", 1.0)
+    path2 = write_layout(tmp_path / "rsl.nc", "new_rsl", 1.0)
+
+    _, findings = load_and_check(
+        (str(path1), str(path2)), pyear_start=2020, pyear_end=2160, pyear_step=10
+    )
+
+    [found] = [f for f in findings if f.rule == "global-local-mix"]
+    assert found.level is Level.ERROR
+    assert "GMSL" in found.message and "RSL" in found.message
+
+
+def test_load_and_check_returns_only_layout_findings_for_unknown_layout(tmp_path):
+    """Spec I1: a file in no accepted layout stops the other checks."""
+    odd = tmp_path / "odd.nc"
+    xr.Dataset(
+        {"sea_level_change": (("sample", "year", "scenario"), np.ones((3, 2, 2)))},
+        coords={"sample": np.arange(3), "year": [2020, 2030]},
+    ).to_netcdf(odd)
+    other = write_component_dataset(tmp_path / "other.nc", n_samples=5)
+
+    _, findings = load_and_check(
+        (str(odd), str(other)), pyear_start=2020, pyear_end=2160, pyear_step=10
+    )
+
+    assert [f.rule for f in findings] == ["dataset-layout"]
+    assert "odd.nc" in findings[0].message and "scenario" in findings[0].message

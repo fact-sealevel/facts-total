@@ -8,7 +8,6 @@ from facts_total.checks import (
     FIXED_ERRORS,
     POLICY,
     RULES,
-    STRUCTURAL_RULES,
     CheckContext,
     Level,
     check_attrs_match,
@@ -18,7 +17,7 @@ from facts_total.checks import (
     check_global_local_mix,
     check_inputs,
     check_lat_lon_match,
-    check_dataset_layout,
+    check_input_layouts,
     check_locations_match,
     check_pyear_range,
     check_samples_match,
@@ -28,9 +27,15 @@ from facts_total.checks import (
     errors,
     warnings,
 )
+from facts_total.core import to_internal_names
 from facts_total.io import ComponentFile
 
-from helpers import YEARS, make_component
+from helpers import (
+    YEARS,
+    make_component,
+    make_component_dataset,
+    make_new_gmsl_dataset,
+)
 
 ATTRS = {"scenario": "ssp245", "baseyear": 2005}
 
@@ -70,7 +75,7 @@ def test_findings_take_their_level_from_policy(monkeypatch):
 
 def test_every_rule_runs_on_clean_inputs_without_findings():
     components = two(attrs=ATTRS, lat=[10.0], lon=[5.0], units="mm")
-    for rule in STRUCTURAL_RULES + RULES:
+    for rule in RULES:
         assert rule(ctx(*components)) == [], rule.__name__
 
 
@@ -93,41 +98,50 @@ def test_check_inputs_returns_every_problem_at_once():
     assert set(rules(warnings(findings))) == {"units", "attrs-recorded"}
 
 
-def test_check_inputs_stops_after_a_structural_finding():
-    bad = ComponentFile(
-        "bad.nc",
-        xr.Dataset({"sea_level_change": (("sample",), np.ones(3))}),
+# --- Layouts (before conversion) --------------------------------------------
+
+
+def as_read(path, ds):
+    """A component as read and renamed, before conversion to an internal layout."""
+    return ComponentFile(path, to_internal_names(ds))
+
+
+@pytest.mark.parametrize("reverse_dims", [False, True])
+@pytest.mark.parametrize("new", [True, False])
+def test_input_layouts_accepts_each_layout_in_any_dim_order(new, reverse_dims):
+    dims = ("years", "samples", "locations")
+    rsl = make_component_dataset(dim_order=dims[::-1] if reverse_dims else dims)
+    gmsl_dims = ("sample", "year", "budget_term", "source_region")
+    gmsl = make_new_gmsl_dataset(
+        dim_order=gmsl_dims[::-1] if reverse_dims else gmsl_dims
     )
-    good = make_component("good.nc", n_samples=7)
+    legacy_gmsl = make_component_dataset(locations=(-1,))
+    components = [as_read("rsl.nc", rsl), as_read("legacy_gmsl.nc", legacy_gmsl)]
+    if new:
+        components.append(as_read("gmsl.nc", gmsl))
 
-    findings = check_inputs([bad, good], 2020, 2160, 10)
-
-    # Only the dataset-layout error: samples-match etc. never ran.
-    assert rules(findings) == ["dataset-layout"]
-    assert findings[0].paths == ("bad.nc",)
-
-
-# --- Structural rule --------------------------------------------------------
+    assert check_input_layouts(components) == []
 
 
-def test_dataset_layout_flags_missing_dimensions():
-    component = ComponentFile(
-        "a.nc",
-        xr.Dataset(
-            {"sea_level_change": (("sample", "year"), np.ones((3, len(YEARS))))},
-            coords={"sample": np.arange(3), "year": YEARS},
-        ),
+@pytest.mark.parametrize(
+    "dims, shape",
+    [
+        (("sample", "year"), (3, len(YEARS))),
+        (("sample", "year", "scenario"), (3, len(YEARS), 2)),
+        (("sample", "year", "location", "budget_term"), (3, len(YEARS), 1, 1)),
+    ],
+)
+def test_input_layouts_flags_other_layouts_naming_file_and_dims(dims, shape):
+    ds = xr.Dataset(
+        {"sea_level_change": (dims, np.ones(shape))},
+        coords={"sample": np.arange(3), "year": YEARS},
     )
 
-    [found] = check_dataset_layout(ctx(component))
+    [found] = check_input_layouts([as_read("odd.nc", ds)])
 
     assert found.rule == "dataset-layout" and found.level is Level.ERROR
-    assert "expected" in found.message
-
-
-def test_dataset_layout_accepts_any_dimension_order():
-    component = make_component(dim_order=("locations", "years", "samples"))
-    assert check_dataset_layout(ctx(component)) == []
+    assert "isn't an accepted layout" in found.message
+    assert "odd.nc" in found.message and dims[-1] in found.message
 
 
 # --- Each file ----------------------------------------------------------------
@@ -192,7 +206,7 @@ def test_global_local_mix_is_the_only_location_error():
     assert rules(errors(findings)) == ["global-local-mix"]
 
 
-def test_global_files_using_minus_one_and_inf_have_common_locations():
+def test_legacy_gmsl_files_using_minus_one_and_inf_are_both_global():
     components = two(first={"locations": (-1,)}, second={"locations": (np.inf,)})
     context = ctx(*components)
 
