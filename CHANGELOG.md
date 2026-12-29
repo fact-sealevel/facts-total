@@ -5,7 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased] 
 
-
+### Changed
+- Upgraded netCDF4 from 1.7.3 to 1.7.6 and cftime from 1.6.5 to 1.6.7 in `uv.lock`. netCDF4 1.7.3's compiled extension raised `RuntimeWarning: numpy.ndarray size changed, may indicate binary incompatibility` the first time a NetCDF file was written; 1.7.6 doesn't. The warning didn't affect results.
 
 ## [0.2.1] 
 
