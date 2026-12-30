@@ -5,16 +5,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased] 
 
+### Added
+- Reads the new output layouts, so modules can move to them one at a time:
+  - new GMSL: `sea_level_change` with dimensions `sample`, `year`, `budget_term` and `source_region`, and no `lat`, `lon` or location. Each file is summed over its budget term and source regions;
+  - new RSL: `sample`, `year`, `location`, with `lat` and `lon`.
+
+  New and legacy files of the same kind (GMSL or RSL) can be totaled together. Inside facts-total, GMSL data carries no location information: a legacy GMSL file's placeholder location (`-1` or `inf`), `lat` and `lon` are dropped when it is read. A GMSL total is still written in the legacy layout, with `locations = -1` and `lat` and `lon` set to `inf`, whatever the inputs carry.
+
 ### Fixed
 - Files with different `samples`, `years` (after subsetting to `--pyear-start`/`--pyear-end`) or `locations` were combined by filling the gaps with NaN, and the sum skipped NaN, so the total was wrong without an error. For example, totaling a 5-sample file and a 3-sample file of ones gave `[2, 2, 2, 1, 1]`. Files with different `samples` now raise `WorkflowTotalerError`. When `years` or `locations` differ, only the years and locations every file has are totaled, with a warning listing each file's values.
 
 ### Changed
 - facts-total now stops with an error, naming the files involved, only where a total would be invalid or impossible:
   - `samples` differ between files;
-  - global (`locations` is `-1` or `inf`) and local files are totaled together. Global files using `-1` and `inf` total together, and the total uses `-1`;
+  - GMSL (global) and RSL (local) files are totaled together. A legacy GMSL file is one whose only location is `-1` or `inf`;
   - files record different `scenario` or `baseyear` global attributes;
   - a file has no years between `--pyear-start` and `--pyear-end`, or the files have no years or locations in common;
-  - `sea_level_change` lacks the `samples`, `years` or `locations` dimension.
+  - `sea_level_change` isn't in one of the accepted layouts (legacy GMSL or RSL, new GMSL, new RSL). Only these errors are reported when a file's layout isn't accepted.
 
   It logs a warning and carries on when:
   - `years` differ between files (only the common years are totaled), including when year steps differ between files;
