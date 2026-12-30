@@ -96,7 +96,7 @@ def test_check_inputs_returns_every_problem_at_once():
 def test_check_inputs_stops_after_a_structural_finding():
     bad = ComponentFile(
         "bad.nc",
-        xr.Dataset({"sea_level_change": (("samples",), np.ones(3))}),
+        xr.Dataset({"sea_level_change": (("sample",), np.ones(3))}),
     )
     good = make_component("good.nc", n_samples=7)
 
@@ -114,8 +114,8 @@ def test_dataset_layout_flags_missing_dimensions():
     component = ComponentFile(
         "a.nc",
         xr.Dataset(
-            {"sea_level_change": (("samples", "years"), np.ones((3, len(YEARS))))},
-            coords={"samples": np.arange(3), "years": YEARS},
+            {"sea_level_change": (("sample", "year"), np.ones((3, len(YEARS))))},
+            coords={"sample": np.arange(3), "year": YEARS},
         ),
     )
 
@@ -208,7 +208,7 @@ def test_samples_match_flags_different_samples():
     [found] = check_samples_match(ctx(*components))
 
     assert found.level is Level.ERROR
-    assert "'samples' differs" in found.message
+    assert "'sample' differs" in found.message
     assert found.paths == ("a.nc", "b.nc")
 
 

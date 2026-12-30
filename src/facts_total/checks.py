@@ -102,7 +102,7 @@ class CheckContext:
     """
     The inputs to the rules, and values several rules need. The derived values
     are computed when first used, so the structural rule can run before
-    anything reads 'years'.
+    anything reads 'year'.
     """
 
     def __init__(
@@ -133,7 +133,7 @@ class CheckContext:
     def locations(self) -> Dict[str, np.ndarray]:
         """Each file's locations, with -1 for every global file."""
         return {
-            c.path: with_global_location(c).ds["locations"].values
+            c.path: with_global_location(c).ds["location"].values
             for c in self.components
         }
 
@@ -159,7 +159,7 @@ Rule = Callable[[CheckContext], List[Finding]]
 def check_dataset_layout(ctx: CheckContext) -> List[Finding]:
     """
     Each file's dataset has the layout the totaling needs: 'sea_level_change'
-    is indexed by 'samples', 'years' and 'locations'.
+    is indexed by 'sample', 'year' and 'location'.
 
     The dimensions can be in any order, and 'sea_level_change' can have other
     dimensions too: only missing ones are reported. Every other rule reads
@@ -188,7 +188,7 @@ def check_pyear_range(ctx: CheckContext) -> List[Finding]:
     """A file's years match the pyear range (otherwise it is subset)."""
     found = []
     for c in ctx.components:
-        years = c.ds["years"].values
+        years = c.ds["year"].values
         if years.min() != ctx.pyear_start or years.max() != ctx.pyear_end:
             found.append(
                 finding(
@@ -254,7 +254,7 @@ def check_global_local_mix(ctx: CheckContext) -> List[Finding]:
     return [
         finding(
             "global-local-mix",
-            "Global (locations = -1 or inf) and local files can't be totaled "
+            "Global (location = -1 or inf) and local files can't be totaled "
             f"together. Global: {ctx.global_paths}. Local: {ctx.local_paths}.",
             *ctx.global_paths,
             *ctx.local_paths,
@@ -267,13 +267,13 @@ def check_samples_match(ctx: CheckContext) -> List[Finding]:
     first, *rest = ctx.components
     found = []
     for other in rest:
-        first_values = first.ds["samples"].values
-        other_values = other.ds["samples"].values
+        first_values = first.ds["sample"].values
+        other_values = other.ds["sample"].values
         if not np.array_equal(first_values, other_values):
             found.append(
                 finding(
                     "samples-match",
-                    f"'samples' differs between {first.path} "
+                    f"'sample' differs between {first.path} "
                     f"({_describe_values(first_values)}) and {other.path} "
                     f"({_describe_values(other_values)}). Files must have the "
                     "same samples to be totaled.",
@@ -361,8 +361,8 @@ def check_lat_lon_match(ctx: CheckContext) -> List[Finding]:
         for coord in ("lat", "lon"):
             if coord not in first.ds or coord not in other.ds:
                 continue
-            first_values = first.ds[coord].sel(locations=ctx.common_locations)
-            other_values = other.ds[coord].sel(locations=ctx.common_locations)
+            first_values = first.ds[coord].sel(location=ctx.common_locations)
+            other_values = other.ds[coord].sel(location=ctx.common_locations)
             if not np.array_equal(
                 first_values.values, other_values.values, equal_nan=True
             ):

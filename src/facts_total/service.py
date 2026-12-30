@@ -6,6 +6,8 @@ from facts_total.core import (
     combine_components,
     format_projections,
     select_common_coords,
+    to_internal_names,
+    to_legacy_layout,
     total_projections,
 )
 from facts_total.io import (
@@ -23,7 +25,9 @@ def load_and_check(
     paths: Iterable[str], pyear_start: int, pyear_end: int, pyear_step: int
 ) -> Tuple[List[ComponentFile], List[Finding]]:
     """
-    Reads the component files and checks that they can be totaled together.
+    Reads the component files, renames their dimensions to the internal names
+    (see `facts_total.core.to_internal_names`) and checks that they can be
+    totaled together.
 
     Doesn't raise for problems with the inputs: they are returned as findings,
     and the caller decides what to do with them. Only pass the components to
@@ -42,6 +46,9 @@ def load_and_check(
     components = [
         read_component(os.path.abspath(str(path)))
         for path in item_tuple_to_list(items=tuple(paths))
+    ]
+    components = [
+        ComponentFile(path=c.path, ds=to_internal_names(c.ds)) for c in components
     ]
     findings = check_inputs(components, pyear_start, pyear_end, pyear_step)
     return components, findings
@@ -68,5 +75,7 @@ def total_and_write(
     # Total projections
     totaled_projections = total_projections(formatted_projections, workflow_name=name)
 
-    # write projections
-    write_totaled_projections(outpath=output_path, totaled_ds=totaled_projections)
+    # write projections in the output layout
+    write_totaled_projections(
+        outpath=output_path, totaled_ds=to_legacy_layout(totaled_projections)
+    )
