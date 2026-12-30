@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 import xarray as xr
 from facts_total.checks import Level
 from facts_total.service import (
@@ -79,6 +80,60 @@ def test_load_and_check_then_total_and_write_writes_total(tmp_path):
         assert slc.attrs["workflow_name"] == "my_workflow"
         assert str(path1) in total.attrs["source"]
         assert str(path2) in total.attrs["source"]
+
+
+@pytest.mark.parametrize(
+    "kind, kwargs",
+    [
+        ("relative", {"locations": (1, 2), "lat": [10.0, 20.0], "lon": [5.0, 6.0]}),
+        ("global mean", {"locations": (-1,), "lat": [np.inf], "lon": [np.inf]}),
+    ],
+)
+def test_written_total_has_only_the_global_attrs_facts_total_sets(
+    tmp_path, kind, kwargs
+):
+    """End to end: the file written has facts-total's global attributes, not
+    the first input's, and no 'Conventions'."""
+    path1 = write_component_dataset(
+        tmp_path / "file1.nc",
+        attrs={
+            "title": "Global mean sea-level contribution from EAIS",
+            "Conventions": "CF-1.11",
+            "comment": "Included Models: ...",
+            "history": "created",
+        },
+        **kwargs,
+    )
+    path2 = write_component_dataset(
+        tmp_path / "file2.nc", attrs={"scenario": "ssp245"}, **kwargs
+    )
+    outpath = tmp_path / "total.nc"
+
+    components, findings = load_and_check(
+        (str(path1), str(path2)), pyear_start=2020, pyear_end=2160, pyear_step=10
+    )
+    assert not [f for f in findings if f.level is Level.ERROR]
+    total_and_write(
+        components,
+        name="my_workflow",
+        pyear_start=2020,
+        pyear_end=2160,
+        output_path=str(outpath),
+    )
+
+    with xr.open_dataset(outpath) as total:
+        assert set(total.attrs) == {"title", "source", "history", "scenario"}
+        assert total.attrs["title"] == (
+            f"Total {kind} sea-level change from 2 component files"
+        )
+        assert total.attrs["scenario"] == "ssp245"
+        assert total.attrs["history"].splitlines()[1:] == [
+            f"[{path1}] created",
+            f"[{path1}] (no scenario recorded)",
+            f"[{path1}] (no baseyear recorded)",
+            f"[{path2}] (no history recorded)",
+            f"[{path2}] (no baseyear recorded)",
+        ]
 
 
 def test_load_and_check_flags_new_gmsl_with_new_rsl(tmp_path):
