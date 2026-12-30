@@ -11,11 +11,11 @@ This is a minimal prototype of a total module for summing sealevel rise projecti
 | New RSL | `sample, year, location`, with `lat` and `lon` |
 | Legacy RSL | `samples, years, locations`, with `lat` and `lon` |
 
-Dimension order doesn't matter, and new and legacy files of the same kind can be totaled together. The total is written in the legacy layout; a GMSL total has `locations = -1`, and `lat` and `lon` set to `inf`.
+Dimension order doesn't matter, and new and legacy files of the same kind (GMSL or RSL) can be totaled together. The total is written in the legacy layout; a GMSL total has `locations = -1`, and `lat` and `lon` set to `inf`.
 
-`facts-total` stops with an error, naming the files involved, only when a total would be invalid: if a file isn't in one of these layouts; if the files mix GMSL and RSL files; if their `samples` differ; or if they record different `scenario` or `baseyear` attributes. It reports every error at once, exits with code 1 and writes nothing.
+`facts-total` stops with an error only when a total would be invalid: if a file isn't in one of these layouts; if the files mix GMSL and RSL files; if their `samples` differ; or if they record different `scenario` or `baseyear` attributes. It reports every error at once, listing the files involved, exits with code 1 and writes nothing.
 
-Other differences are the user's responsibility, and `facts-total` logs a warning and carries on. Sea-level components can be run with different values for common parameters such as `pyear-start`, `pyear-end` and `pyear-step`. `facts-total` subsets each file to the `--pyear-start` to `--pyear-end` range. If the years still differ between files, for example because a file ends before `--pyear-end` or uses a different year step, only the years every file has are totaled. Likewise, if local files have different `locations`, only the locations every file has are totaled, and if their `lat` or `lon` differ, the first file's are used. It also warns if `sea_level_change` has units other than `mm`. If there are no years or locations in common, it stops with an error.
+Other differences are the user's responsibility, and `facts-total` logs a warning and but does not stop the execution. Sea-level components can be run with different values for common parameters such as `pyear-start`, `pyear-end` and `pyear-step`. `facts-total` subsets each file to the `--pyear-start` to `--pyear-end` range specified by the CLI arguments passed ot the module. If the years still differ between files, for example because a file ends before `--pyear-end` or uses a different year step, only the years every file has are totaled. Likewise, if local files have different `locations`, only the locations every file has are totaled, and if their `lat` or `lon` differ, the first file's are used. It also warns if `sea_level_change` has units other than `mm`. If there are no years or locations in common, it stops with an error.
 
 ## Example usage 
 
