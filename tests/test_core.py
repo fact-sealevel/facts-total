@@ -1,3 +1,6 @@
+import re
+from importlib.metadata import PackageNotFoundError
+
 import pytest
 import numpy as np
 import xarray as xr
@@ -10,6 +13,7 @@ from facts_total.core import (
     format_projections,
     normalize_slc_dim_order,
     input_layout,
+    output_attrs,
     select_common_coords,
     to_internal_layout,
     to_internal_names,
@@ -150,12 +154,6 @@ def test_format_projections_casts_lat_lon_to_float32():
     assert result["lon"].dtype == np.float32
 
 
-def test_format_projections_sets_source_attr_with_filenames():
-    ds = make_projections_dataset(("file", "year", "sample", "location"))
-    result = format_projections(ds)
-    assert "file0.nc,file1.nc" in result.attrs["source"]
-
-
 def test_total_projections_sums_over_file_dim():
     ds = make_projections_dataset(("file", "year", "sample", "location"))
     formatted = format_projections(ds)
@@ -175,14 +173,6 @@ def test_total_projections_sets_sea_level_change_attrs():
     assert attrs["units"] == "mm"
     assert attrs["workflow_name"] == "my_workflow"
     assert np.isnan(attrs["missing_value"])
-
-
-def test_total_projections_preserves_top_level_attrs():
-    ds = make_projections_dataset(("file", "year", "sample", "location"))
-    formatted = format_projections(ds)
-    result = total_projections(formatted, workflow_name="my_workflow")
-
-    assert result.attrs["source"] == formatted.attrs["source"]
 
 
 # --- Selecting and combining ------------------------------------------------
@@ -477,3 +467,194 @@ def test_new_and_legacy_layouts_total_together(tmp_path, kind):
     result = total_files([path1, path2], tmp_path)
 
     np.testing.assert_array_equal(result["sea_level_change"].values, 3.5)
+
+
+# --- Output attributes ------------------------------------------------------
+
+HISTORY_FIRST_LINE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z: facts-total \S+ totaled 2 files "
+    r"\(workflow \S+\)$"
+)
+
+FIRST_FILE_ATTRS = {
+    "title": "Global mean sea-level contribution from EAIS",
+    "Conventions": "CF-1.11",
+    "description": "Global SLR contribution from Thermal Expansion",
+    "comment": "Included Models: ...",
+    "history": "2026-10-23T13:34:44Z: created by FACTS2 pipeline None",
+    "scenario": "ssp245",
+    "baseyear": 2005,
+}
+
+
+def test_output_attrs_are_only_the_ones_facts_total_sets():
+    """Nothing is inherited from the first input, and there's no
+    'Conventions'."""
+    components = [
+        make_component("a.nc", attrs=FIRST_FILE_ATTRS),
+        make_component("b.nc", attrs={"scenario": "ssp245", "baseyear": 2005}),
+    ]
+
+    attrs = output_attrs(components, "wf")
+
+    assert set(attrs) == {"title", "source", "history", "scenario", "baseyear"}
+
+
+def test_output_attrs_source_lists_inputs_in_order():
+    """'source' names the input files, in input order."""
+    components = [make_component("file0.nc"), make_component("file1.nc")]
+
+    attrs = output_attrs(components, "wf")
+
+    assert attrs["source"] == (
+        "FACTS2: Post-processing total among available contributors: file0.nc,file1.nc"
+    )
+
+
+@pytest.mark.parametrize(
+    "locations, kind",
+    [((-1,), "global mean"), ((1, 2), "relative")],
+)
+def test_output_attrs_title_names_kind_and_number_of_files(locations, kind):
+    """The title says whether it's a GMSL or RSL total, and of how
+    many files."""
+    components = [make_component(f"{i}.nc", locations=locations) for i in range(3)]
+
+    attrs = output_attrs(components, "wf")
+
+    assert attrs["title"] == f"Total {kind} sea-level change from 3 component files"
+
+
+def test_output_attrs_takes_scenario_and_baseyear_from_any_input():
+    """Carried over even when only the second file records them."""
+    components = [
+        make_component("a.nc"),
+        make_component("b.nc", attrs={"scenario": "ssp585", "baseyear": 2005}),
+    ]
+
+    attrs = output_attrs(components, "wf")
+
+    assert attrs["scenario"] == "ssp585"
+    assert attrs["baseyear"] == 2005
+
+
+def test_output_attrs_leave_out_scenario_and_baseyear_when_no_input_has_them():
+    attrs = output_attrs([make_component("a.nc"), make_component("b.nc")], "wf")
+
+    assert "scenario" not in attrs and "baseyear" not in attrs
+
+
+def test_output_attrs_dont_depend_on_input_order_except_source_and_history():
+    """Reordering the inputs changes only 'source' and 'history'."""
+    a = make_component("a.nc", attrs={"title": "A", "scenario": "ssp245"})
+    b = make_component("b.nc", attrs={"title": "B", "baseyear": 2005})
+
+    forward = output_attrs([a, b], "wf")
+    backward = output_attrs([b, a], "wf")
+
+    for name in ("title", "scenario", "baseyear"):
+        assert forward[name] == backward[name]
+
+
+@pytest.mark.parametrize("na_first", [True, False])
+def test_output_attrs_ignore_a_scenario_of_na(na_first):
+    """The total gets the real scenario, whichever file comes first, and its
+    history says which file had none."""
+    components = [
+        make_component("vlm.nc", attrs={"scenario": "NA", "baseyear": 2005}),
+        make_component("lws.nc", attrs={"scenario": "ssp245", "baseyear": 2005}),
+    ]
+
+    attrs = output_attrs(components if na_first else components[::-1], "wf")
+
+    assert attrs["scenario"] == "ssp245"
+    assert "[vlm.nc] (no scenario recorded)" in attrs["history"].splitlines()
+
+
+def test_output_attrs_leave_out_scenario_when_every_input_has_na():
+    components = [make_component(p, attrs={"scenario": "NA"}) for p in ("a", "b")]
+
+    assert "scenario" not in output_attrs(components, "wf")
+
+
+def test_output_history_starts_with_a_facts_total_entry():
+    """The new entry comes first, with the time, version, number of
+    files and workflow name."""
+    components = [make_component("a.nc"), make_component("b.nc")]
+
+    first, *_ = output_attrs(components, "my_wf")["history"].splitlines()
+
+    assert HISTORY_FIRST_LINE.match(first)
+    assert first.endswith("(workflow my_wf)")
+
+
+def test_output_history_records_the_installed_version(monkeypatch):
+    monkeypatch.setattr("facts_total.core.version", lambda name: "9.8.7")
+
+    history = output_attrs([make_component()], "wf")["history"]
+
+    assert ": facts-total 9.8.7 totaled" in history
+
+
+def test_output_history_says_unknown_version_when_not_installed(monkeypatch):
+    def not_installed(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr("facts_total.core.version", not_installed)
+
+    history = output_attrs([make_component()], "wf")["history"]
+
+    assert ": facts-total unknown totaled" in history
+
+
+def test_output_history_appends_each_inputs_history_with_its_path():
+    """Every line of each input's history follows, prefixed with the
+    input's path, in input order. An input with no history still appears."""
+    shared = {"scenario": "ssp245", "baseyear": 2005}
+    components = [
+        make_component("a.nc", attrs={**shared, "history": "step 1\nstep 2"}),
+        make_component("b.nc", attrs=shared),
+        make_component("c.nc", attrs={**shared, "history": "created"}),
+    ]
+
+    _, *rest = output_attrs(components, "wf")["history"].splitlines()
+
+    assert rest == [
+        "[a.nc] step 1",
+        "[a.nc] step 2",
+        "[b.nc] (no history recorded)",
+        "[c.nc] created",
+    ]
+
+
+def test_output_history_notes_inputs_missing_scenario_or_baseyear():
+    """The total carries a.nc's scenario, so its history says which inputs
+    didn't record one."""
+    components = [
+        make_component("a.nc", attrs={"history": "made", "scenario": "ssp245"}),
+        make_component("b.nc", attrs={"history": "made", "baseyear": 2005}),
+        make_component("c.nc", attrs={"history": "made"}),
+    ]
+
+    _, *rest = output_attrs(components, "wf")["history"].splitlines()
+
+    assert rest == [
+        "[a.nc] made",
+        "[a.nc] (no baseyear recorded)",
+        "[b.nc] made",
+        "[b.nc] (no scenario recorded)",
+        "[c.nc] made",
+        "[c.nc] (no scenario recorded)",
+        "[c.nc] (no baseyear recorded)",
+    ]
+
+
+def test_output_history_keeps_a_new_gmsl_files_history():
+    """Converting a new-layout GMSL file keeps its history."""
+    component = to_internal_layout(
+        ComponentFile("gmsl.nc", make_new_gmsl_dataset(attrs={"history": "made"}))
+    )
+
+    _, *rest = output_attrs([component], "wf")["history"].splitlines()
+
+    assert rest[0] == "[gmsl.nc] made"

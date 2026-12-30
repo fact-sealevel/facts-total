@@ -16,15 +16,14 @@ import numpy as np
 
 from facts_total.core import (
     ACCEPTED_LAYOUTS,
+    MATCHING_GLOBAL_ATTRS,
     common_values,
     input_layout,
     is_global,
+    recorded_attrs,
     years_in_range,
 )
 from facts_total.io import ComponentFile
-
-# Global attributes that must agree between files when they're present.
-MATCHING_GLOBAL_ATTRS = ("scenario", "baseyear")
 
 # Units that sea_level_change may declare.
 ACCEPTED_UNITS = "mm"
@@ -62,9 +61,12 @@ POLICY: Dict[str, Level] = {
     "attrs-recorded": Level.WARNING,
 }
 
-# Rules that must stay errors: with the wrong dataset layout, or no years or
-# locations in common, there is nothing to total.
-FIXED_ERRORS = frozenset({"dataset-layout", "common-years", "common-locations"})
+# Rules that must stay errors. With the wrong dataset layout, or no years or
+# locations in common, there is nothing to total. If 'scenario' or 'baseyear'
+# differ, no single value describes the total (see core.output_attrs).
+FIXED_ERRORS = frozenset(
+    {"dataset-layout", "common-years", "common-locations", "attrs-match"}
+)
 
 
 @dataclass(frozen=True)
@@ -380,11 +382,16 @@ def check_lat_lon_match(ctx: CheckContext) -> List[Finding]:
 
 
 def check_attrs_match(ctx: CheckContext) -> List[Finding]:
-    """Files that record 'scenario' or 'baseyear' record the same value."""
+    """
+    Files that record 'scenario' or 'baseyear' record the same value. A
+    scenario of 'NA' counts as not recorded (see `core.recorded_attrs`).
+    """
     found = []
     for attr in MATCHING_GLOBAL_ATTRS:
         recorded = {
-            c.path: c.ds.attrs[attr] for c in ctx.components if attr in c.ds.attrs
+            c.path: recorded_attrs(c)[attr]
+            for c in ctx.components
+            if attr in recorded_attrs(c)
         }
         if len({str(v) for v in recorded.values()}) > 1:
             found.append(
@@ -401,7 +408,7 @@ def check_attrs_recorded(ctx: CheckContext) -> List[Finding]:
     """Every file records 'scenario' and 'baseyear'."""
     found = []
     for attr in MATCHING_GLOBAL_ATTRS:
-        missing = [c.path for c in ctx.components if attr not in c.ds.attrs]
+        missing = [c.path for c in ctx.components if attr not in recorded_attrs(c)]
         if missing:
             found.append(
                 finding(

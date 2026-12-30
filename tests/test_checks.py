@@ -313,6 +313,43 @@ def test_attrs_match_flags_different_values(attr, value1, value2):
     assert f"different values of '{attr}'" in found.message
 
 
+@pytest.mark.parametrize("scenario", ["NA", "N/A", "n/a", "na"])
+def test_scenario_not_applicable_is_a_warning_not_a_mismatch(scenario):
+    """Modules that don't depend on a scenario, such as vertical land motion,
+    write 'NA'. They can be totaled with files that record one."""
+    components = two(
+        first={"attrs": ATTRS}, second={"attrs": {**ATTRS, "scenario": scenario}}
+    )
+
+    [found] = check_inputs(list(components), 2020, 2160, 10)
+
+    assert found.rule == "attrs-recorded" and found.level is Level.WARNING
+    assert "don't record 'scenario'" in found.message and found.paths == ("b.nc",)
+
+
+def test_scenario_not_applicable_doesnt_hide_a_real_mismatch():
+    components = [
+        make_component(f"{s}.nc", attrs={"scenario": s})
+        for s in ("ssp245", "NA", "ssp585")
+    ]
+
+    [found] = check_attrs_match(ctx(*components))
+
+    assert found.level is Level.ERROR
+    assert found.paths == ("ssp245.nc", "ssp585.nc")
+
+
+def test_baseyear_na_is_still_a_mismatch():
+    """Only 'scenario' can be not applicable."""
+    components = two(
+        first={"attrs": {"baseyear": 2005}}, second={"attrs": {"baseyear": "NA"}}
+    )
+
+    [found] = check_attrs_match(ctx(*components))
+
+    assert found.level is Level.ERROR
+
+
 def test_attrs_recorded_warns_for_each_missing_attr():
     components = two(first={"attrs": ATTRS})
 
