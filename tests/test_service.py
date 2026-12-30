@@ -1,8 +1,10 @@
 import numpy as np
 import xarray as xr
+from facts_total.checks import Level
 from facts_total.service import (
     item_tuple_to_list,
-    run_facts_total,
+    load_and_check,
+    total_and_write,
 )
 from hypothesis import given, strategies as st
 
@@ -23,20 +25,47 @@ def test_item_tuple_to_list_returns_list(items):
     assert result == list(items)
 
 
-def test_run_facts_total_writes_total_of_input_files(tmp_path):
+def test_load_and_check_returns_findings_without_raising(tmp_path):
+    path1 = write_component_dataset(tmp_path / "five.nc", n_samples=5)
+    path2 = write_component_dataset(tmp_path / "three.nc", n_samples=3)
+
+    components, findings = load_and_check(
+        (str(path1), str(path2)), pyear_start=2020, pyear_end=2160, pyear_step=10
+    )
+
+    assert len(components) == 2
+    assert any(f.rule == "samples-match" and f.level is Level.ERROR for f in findings)
+
+
+def test_load_and_check_records_absolute_paths(tmp_path, monkeypatch):
+    # 0.2.1 recorded absolute paths, because open_mfdataset made them absolute.
+    write_component_dataset(tmp_path / "file1.nc")
+    monkeypatch.chdir(tmp_path)
+
+    [component], _ = load_and_check(
+        ("file1.nc",), pyear_start=2020, pyear_end=2160, pyear_step=10
+    )
+
+    assert component.path == str(tmp_path / "file1.nc")
+
+
+def test_load_and_check_then_total_and_write_writes_total(tmp_path):
     """End to end: read two component files, total them and write the result."""
     kwargs = {"locations": (1, 2), "lat": [10.0, 20.0], "lon": [5.0, 6.0]}
-    path1 = write_component_dataset(tmp_path / "file1.nc", YEARS, value=1.0, **kwargs)
-    path2 = write_component_dataset(tmp_path / "file2.nc", YEARS, value=2.5, **kwargs)
+    path1 = write_component_dataset(tmp_path / "file1.nc", value=1.0, **kwargs)
+    path2 = write_component_dataset(tmp_path / "file2.nc", value=2.5, **kwargs)
     outpath = tmp_path / "total.nc"
 
-    run_facts_total(
+    components, findings = load_and_check(
+        (str(path1), str(path2)), pyear_start=2020, pyear_end=2160, pyear_step=10
+    )
+    assert not [f for f in findings if f.level is Level.ERROR]
+    total_and_write(
+        components,
         name="my_workflow",
-        item=(str(path1), str(path2)),
-        output_path=str(outpath),
         pyear_start=2020,
         pyear_end=2160,
-        pyear_step=10,
+        output_path=str(outpath),
     )
 
     with xr.open_dataset(outpath) as total:
