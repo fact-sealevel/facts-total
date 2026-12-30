@@ -38,3 +38,6 @@ Dockerfile
 data
 .history
 .vscode
+data/
+plans/
+verification/
