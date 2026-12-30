@@ -556,6 +556,27 @@ def test_output_attrs_dont_depend_on_input_order_except_source_and_history():
         assert forward[name] == backward[name]
 
 
+@pytest.mark.parametrize("na_first", [True, False])
+def test_output_attrs_ignore_a_scenario_of_na(na_first):
+    """The total gets the real scenario, whichever file comes first, and its
+    history says which file had none."""
+    components = [
+        make_component("vlm.nc", attrs={"scenario": "NA", "baseyear": 2005}),
+        make_component("lws.nc", attrs={"scenario": "ssp245", "baseyear": 2005}),
+    ]
+
+    attrs = output_attrs(components if na_first else components[::-1], "wf")
+
+    assert attrs["scenario"] == "ssp245"
+    assert "[vlm.nc] (no scenario recorded)" in attrs["history"].splitlines()
+
+
+def test_output_attrs_leave_out_scenario_when_every_input_has_na():
+    components = [make_component(p, attrs={"scenario": "NA"}) for p in ("a", "b")]
+
+    assert "scenario" not in output_attrs(components, "wf")
+
+
 def test_output_history_starts_with_a_facts_total_entry():
     """The new entry comes first, with the time, version, number of
     files and workflow name."""
