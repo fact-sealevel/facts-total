@@ -5,6 +5,7 @@ from facts_total.checks import Finding, check_input_layouts, check_inputs
 from facts_total.core import (
     combine_components,
     format_projections,
+    output_attrs,
     select_common_coords,
     to_internal_layout,
     to_internal_names,
@@ -85,6 +86,7 @@ def total_and_write(
 
     # Total projections
     totaled_projections = total_projections(formatted_projections, workflow_name=name)
+    totaled_projections.attrs = output_attrs(components, workflow_name=name)
 
     # write projections in the output layout
     write_totaled_projections(
