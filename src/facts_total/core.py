@@ -48,6 +48,10 @@ GMSL_PLACEHOLDER_LAT_LON = np.inf
 # 'attrs-match' check makes sure the inputs agree on them.
 MATCHING_GLOBAL_ATTRS = ("scenario", "baseyear")
 
+# Values of 'scenario' (in any case) that mean the module doesn't depend on
+# one, such as vertical land motion. They count as not recorded.
+SCENARIO_NOT_APPLICABLE = ("na", "n/a")
+
 
 def to_internal_names(ds: xr.Dataset) -> xr.Dataset:
     """
@@ -108,6 +112,18 @@ def to_legacy_layout(ds: xr.Dataset) -> xr.Dataset:
     )
 
 
+def recorded_attrs(component: ComponentFile) -> Dict[str, object]:
+    """
+    The MATCHING_GLOBAL_ATTRS a file records. A 'scenario' of 'NA' or 'N/A'
+    counts as not recorded.
+    """
+    attrs = component.ds.attrs
+    recorded = {name: attrs[name] for name in MATCHING_GLOBAL_ATTRS if name in attrs}
+    if str(recorded.get("scenario")).strip().lower() in SCENARIO_NOT_APPLICABLE:
+        del recorded["scenario"]
+    return recorded
+
+
 def _facts_total_version() -> str:
     try:
         return version("facts-total")
@@ -136,7 +152,7 @@ def _history(components: List[ComponentFile], workflow_name: str) -> str:
         lines.extend(
             f"[{c.path}] (no {name} recorded)"
             for name in MATCHING_GLOBAL_ATTRS
-            if name not in c.ds.attrs
+            if name not in recorded_attrs(c)
         )
     return "\n".join(lines)
 
@@ -172,10 +188,9 @@ def output_attrs(
         + ",".join(c.path for c in components),
         "history": _history(components, workflow_name),
     }
-    for name in MATCHING_GLOBAL_ATTRS:
-        recorded = [c.ds.attrs[name] for c in components if name in c.ds.attrs]
-        if recorded:
-            attrs[name] = recorded[0]
+    # The checks make sure files agree, so the order doesn't matter.
+    for c in components:
+        attrs.update(recorded_attrs(c))
     return attrs
 
 
