@@ -1,4 +1,6 @@
-from typing import List, Optional
+from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
+from typing import Dict, List, Optional
 import xarray as xr
 import numpy as np
 import pandas as pd
@@ -41,6 +43,10 @@ LEGACY_TO_INTERNAL_NAMES = {
 # a single location of -1 (inputs may also use inf), and lat and lon of inf.
 GLOBAL_LOCATION = -1
 GMSL_PLACEHOLDER_LAT_LON = np.inf
+
+# Global attributes that inputs record and the total carries over. The
+# 'attrs-match' check makes sure the inputs agree on them.
+MATCHING_GLOBAL_ATTRS = ("scenario", "baseyear")
 
 
 def to_internal_names(ds: xr.Dataset) -> xr.Dataset:
@@ -100,6 +106,77 @@ def to_legacy_layout(ds: xr.Dataset) -> xr.Dataset:
             if v in ds.dims or v in ds.variables
         }
     )
+
+
+def _facts_total_version() -> str:
+    try:
+        return version("facts-total")
+    except PackageNotFoundError:  # running from a source tree, not installed
+        return "unknown"
+
+
+def _history(components: List[ComponentFile], workflow_name: str) -> str:
+    """
+    The total's 'history': a new facts-total entry first, then each input's
+    history in input order, every line prefixed with the input's path. Notes
+    each input that doesn't record 'scenario' or 'baseyear', because the total
+    may carry a value that input never confirmed.
+    """
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [
+        f"{now}: facts-total {_facts_total_version()} totaled "
+        f"{len(components)} files (workflow {workflow_name})"
+    ]
+    for c in components:
+        history = str(c.ds.attrs.get("history", "")).strip()
+        lines.extend(
+            f"[{c.path}] {line}"
+            for line in (history or "(no history recorded)").splitlines()
+        )
+        lines.extend(
+            f"[{c.path}] (no {name} recorded)"
+            for name in MATCHING_GLOBAL_ATTRS
+            if name not in c.ds.attrs
+        )
+    return "\n".join(lines)
+
+
+def output_attrs(
+    components: List[ComponentFile], workflow_name: str
+) -> Dict[str, object]:
+    """
+    The total's global attributes. facts-total sets them itself rather than
+    copying any input's, so the output doesn't carry one input's 'title',
+    'Conventions' or other metadata.
+
+    Parameters
+    ----------
+    components : list of ComponentFile
+        The files being totaled, in input order, after the checks have passed
+        (so they are all GMSL or all RSL, and agree on 'scenario' and
+        'baseyear').
+    workflow_name : str
+        The workflow name, as passed to --name.
+
+    Returns
+    -------
+    dict
+        'title', 'source' and 'history', plus 'scenario' and 'baseyear' when
+        any input records them. Nothing else: 'Conventions' is left out until
+        the output is checked against a CF version.
+    """
+    kind = "global mean" if is_global(components[0]) else "relative"
+    attrs: Dict[str, object] = {
+        "title": f"Total {kind} sea-level change from {len(components)} component files",
+        "source": "FACTS2: Post-processing total among available contributors: "
+        + ",".join(c.path for c in components),
+        "history": _history(components, workflow_name),
+    }
+    for name in MATCHING_GLOBAL_ATTRS:
+        recorded = [c.ds.attrs[name] for c in components if name in c.ds.attrs]
+        if recorded:
+            attrs[name] = recorded[0]
+    return attrs
 
 
 def normalize_slc_dim_order(ds: xr.Dataset) -> xr.Dataset:
@@ -285,7 +362,9 @@ def combine_components(components: List[ComponentFile]) -> xr.Dataset:
         coords="different",
         compat="equals",
         join="exact",
-        combine_attrs="override",
+        # Don't carry the first file's attributes. total_and_write sets the
+        # total's global attributes, from output_attrs.
+        combine_attrs="drop",
     )
 
 
@@ -294,9 +373,8 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
     Prepares the combined projections dataset for totaling.
 
     For an RSL total, casts 'lat' and 'lon' to float32 and keeps them along
-    'location' only, taking their values from the first file. Records the
-    input paths in the 'source' attribute, and puts 'sea_level_change' in the
-    internal dimension order.
+    'location' only, taking their values from the first file, and puts
+    'sea_level_change' in the internal dimension order.
 
     Parameters
     ----------
@@ -309,10 +387,9 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
     Returns
     -------
     xr.Dataset
-        Dataset with (RSL) 'lat' and 'lon' along 'location' only, a 'source'
-        attribute listing the input files, and 'sea_level_change' in the
-        internal dimension order. 'sea_level_change' still has the 'file'
-        dimension.
+        Dataset with (RSL) 'lat' and 'lon' along 'location' only, and
+        'sea_level_change' in the internal dimension order, still with the
+        'file' dimension.
 
     Raises
     ------
@@ -339,19 +416,6 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
         )
         combined_ds = combined_ds.reset_coords(["lat", "lon"])
 
-    # Format filename data to track cubes included in total
-    # this is a hacky (temp) replacement for how its handled in facts1 using
-    # os.listdir() for nc files in the experiment output dir
-    source_cubes = combined_ds["file"].values.tolist()
-
-    # Add sources files to attrs for tracking
-    combined_ds.attrs.update(
-        {
-            "source": "FACTS2: Post-processing total among available contributors: {}".format(
-                ",".join(source_cubes)
-            )
-        }
-    )
     # Normalize dimension order
     combined_ds = normalize_slc_dim_order(combined_ds)
 
@@ -366,9 +430,10 @@ def format_projections(combined_ds: xr.Dataset) -> xr.Dataset:
 
 
 def total_projections(ds: xr.Dataset, workflow_name: str) -> xr.Dataset:
-    # make copy of attrs
-    attrs = ds.attrs.copy()
-
+    """
+    Sums over 'file' and sets the attributes of 'sea_level_change'. The global
+    attributes are set separately, by `output_attrs`.
+    """
     ds = ds.sum(dim="file")
 
     # Define missing value for netCDFs
@@ -378,5 +443,4 @@ def total_projections(ds: xr.Dataset, workflow_name: str) -> xr.Dataset:
         "missing_value": nc_missing_value,
         "workflow_name": workflow_name,
     }
-    ds.attrs = attrs
     return ds
