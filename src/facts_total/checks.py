@@ -16,15 +16,13 @@ import numpy as np
 
 from facts_total.core import (
     ACCEPTED_LAYOUTS,
+    MATCHING_GLOBAL_ATTRS,
     common_values,
     input_layout,
     is_global,
     years_in_range,
 )
 from facts_total.io import ComponentFile
-
-# Global attributes that must agree between files when they're present.
-MATCHING_GLOBAL_ATTRS = ("scenario", "baseyear")
 
 # Units that sea_level_change may declare.
 ACCEPTED_UNITS = "mm"
@@ -62,9 +60,12 @@ POLICY: Dict[str, Level] = {
     "attrs-recorded": Level.WARNING,
 }
 
-# Rules that must stay errors: with the wrong dataset layout, or no years or
-# locations in common, there is nothing to total.
-FIXED_ERRORS = frozenset({"dataset-layout", "common-years", "common-locations"})
+# Rules that must stay errors. With the wrong dataset layout, or no years or
+# locations in common, there is nothing to total. If 'scenario' or 'baseyear'
+# differ, no single value describes the total (see core.output_attrs).
+FIXED_ERRORS = frozenset(
+    {"dataset-layout", "common-years", "common-locations", "attrs-match"}
+)
 
 
 @dataclass(frozen=True)
